@@ -52,6 +52,8 @@ interface QueuedTask<In, Out> {
 interface WorkerSlot {
   worker: Worker;
   busy: boolean;
+  /** Falso até o worker emitir `online`; tarefas nunca vão para slot frio. */
+  ready: boolean;
   activeTimer?: NodeJS.Timeout | undefined;
 }
 
@@ -116,11 +118,22 @@ export class TaskPool<TName extends string, In, Out> {
           }
         });
       `;
-      worker = new Worker(workerScript, { eval: true, execArgv: ["--input-type=module", "--loader", "ts-node/esm"] });
+      worker = new Worker(workerScript, {
+        eval: true,
+        execArgv: ["--input-type=module", "--loader", "ts-node/esm"],
+      });
     }
-    const slot: WorkerSlot = { worker, busy: false };
-    worker.on("error", () => { this.recycleSlot(slot); });
-    worker.on("exit", (code) => { if (code !== 0 && !this.isDestroyed) this.recycleSlot(slot); });
+    const slot: WorkerSlot = { worker, busy: false, ready: false };
+    worker.on("error", () => {
+      this.recycleSlot(slot);
+    });
+    worker.on("exit", (code) => {
+      if (code !== 0 && !this.isDestroyed) this.recycleSlot(slot);
+    });
+    worker.once("online", () => {
+      slot.ready = true;
+      this.dispatch();
+    });
     return slot;
   }
 
@@ -176,7 +189,7 @@ export class TaskPool<TName extends string, In, Out> {
   private dispatch(): void {
     if (this.queue.length === 0) return;
 
-    const availableSlot = this.slots.find((s) => !s.busy);
+    const availableSlot = this.slots.find((s) => !s.busy && s.ready);
     if (!availableSlot) return;
 
     const task = this.queue.shift();
