@@ -41,3 +41,47 @@ export interface PriceTrend {
   readonly trend: readonly number[];
   readonly source: MarketProviderId;
 }
+
+export const PAPER_CANDLE_INTERVALS = ["1h", "1d"] as const;
+export type PaperCandleInterval = (typeof PAPER_CANDLE_INTERVALS)[number];
+
+export interface PaperCandle {
+  readonly timestamp: string;
+  readonly open: number;
+  readonly high: number;
+  readonly low: number;
+  readonly close: number;
+  readonly volume: number;
+}
+
+export interface PaperAsset {
+  readonly rank: number;
+  readonly symbol: string;
+  readonly coinGeckoId: string;
+  readonly krakenPair: string;
+}
+
+export interface PaperUniverseSnapshot {
+  readonly capturedAt: string;
+  readonly rankingSource: "coingecko";
+  readonly ranking: readonly {
+    readonly rank: number;
+    readonly symbol: string;
+    readonly coinGeckoId: string;
+    readonly marketCapUsd: number | null;
+  }[];
+  readonly assets: readonly PaperAsset[];
+  readonly excluded: readonly {
+    readonly rank: number;
+    readonly symbol: string;
+    readonly reason: "quote_asset" | "unmapped_asset" | "no_usdt_pair";
+  }[];
+}
+
+export interface PaperCandleSeries {
+  readonly asset: string;
+  readonly interval: PaperCandleInterval;
+  readonly candles: readonly PaperCandle[];
+  readonly gaps: readonly string[];
+  readonly stale: boolean;
+}
