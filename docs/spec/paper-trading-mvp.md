@@ -187,15 +187,19 @@ reuse as a backtest or live-fill source.
 - For the private prototype, use Kraken public Spot OHLC candles for execution
   prices and CoinGecko Demo for current market-cap ranking, with attribution and
   private access only. Use Kraken as the only price venue within a run.
-- Define the universe as the ten highest-ranked eligible assets at snapshot
-  time, then exclude the USDT quote asset and any asset without an online
-  USDT-quoted Kraken spot market. Do not convert USD-only pairs to USDT; the
-  resulting universe may contain fewer than ten assets. Do not exclude
-  stablecoins or wrapped/pegged assets solely by category. Persist the raw
-  ranking, timestamp, exclusions and selected venue/product for every run.
+- Define the universe by cutting the CoinGecko ranking at the first ten
+  entries, then exclude the USDT quote asset and any asset without an online
+  USDT-quoted Kraken spot market. Do not convert USD-only pairs to USDT and do
+  not backfill from lower ranks; the resulting universe may contain fewer than
+  ten assets. Do not exclude stablecoins or wrapped/pegged assets solely by
+  category. Persist the raw ranking, timestamp, exclusions and selected
+  venue/product for every run.
 - Start with closed 1-hour candles for up to 30 days and 1-day candles for up
-  to 720 days using Kraken REST, subject to actual asset-pair coverage. Longer
-  history requires a separate decision about the downloadable OHLCVT files.
+  to 720 days using Kraken REST, subject to actual asset-pair coverage. Kraken
+  REST only serves the most recent 720 completed candles per interval, so a
+  requested range outside that recency window is unavailable and must be
+  reported as such, never filled in. Longer history requires a separate
+  decision about the downloadable OHLCVT files.
 - Evaluate signals only after a candle closes. Market orders fill at the next
   candle open with 0.10% adverse slippage. A limit order may fill on a later
   candle only if its OHLC range reaches the limit; fill at the limit price

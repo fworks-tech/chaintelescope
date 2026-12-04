@@ -79,20 +79,33 @@ function intervalFor(value: string): PaperCandleInterval {
   throw new Error("unsupported candle interval");
 }
 
+function toStrictNumber(value: unknown): number {
+  if (typeof value === "number") return value;
+  if (typeof value === "string" && value.trim() !== "") return Number(value);
+  throw new Error("kraken invalid ohlc row");
+}
+
 function parseCandleRow(row: unknown): PaperCandle {
   if (!Array.isArray(row) || row.length < 7)
     throw new Error("kraken invalid ohlc row");
-  const timestampMs = Number(row[0]) * 1000;
+  const timestampMs = toStrictNumber(row[0]) * 1000;
   if (!Number.isFinite(timestampMs) || Math.abs(timestampMs) > 8.64e15)
     throw new Error("kraken invalid ohlc row");
-  return {
+  const candle: PaperCandle = {
     timestamp: new Date(timestampMs).toISOString(),
-    open: Number(row[1]),
-    high: Number(row[2]),
-    low: Number(row[3]),
-    close: Number(row[4]),
-    volume: Number(row[6]),
+    open: toStrictNumber(row[1]),
+    high: toStrictNumber(row[2]),
+    low: toStrictNumber(row[3]),
+    close: toStrictNumber(row[4]),
+    volume: toStrictNumber(row[6]),
   };
+  if (
+    ![candle.open, candle.high, candle.low, candle.close, candle.volume].every(
+      Number.isFinite,
+    )
+  )
+    throw new Error("kraken invalid ohlc row");
+  return candle;
 }
 
 function assertValidCandle(
@@ -160,7 +173,7 @@ export function validatePaperCandles(
     gaps,
     stale:
       latest === undefined ||
-      now.getTime() - Date.parse(latest.timestamp) > step,
+      now.getTime() - (Date.parse(latest.timestamp) + step) > step,
   };
 }
 
@@ -302,6 +315,29 @@ export class KrakenPaperMarketData {
     if (candles.length === 0)
       throw new Error("kraken no closed candles in range");
     const validated = validatePaperCandles(candles, interval, this.now());
-    return { asset: symbol, interval, ...validated };
+    const nowMs = this.now().getTime();
+    const horizon = Math.min(until.getTime(), Math.floor(nowMs / step) * step);
+    const firstExpected = Math.ceil(since.getTime() / step) * step;
+    const have = new Set(candles.map((candle) => Date.parse(candle.timestamp)));
+    const boundaryGaps: string[] = [];
+    for (
+      let missing = firstExpected;
+      missing < Date.parse(candles[0]!.timestamp);
+      missing += step
+    )
+      if (!have.has(missing))
+        boundaryGaps.push(new Date(missing).toISOString());
+    for (
+      let missing = Date.parse(candles[candles.length - 1]!.timestamp) + step;
+      missing + step <= horizon;
+      missing += step
+    )
+      if (!have.has(missing))
+        boundaryGaps.push(new Date(missing).toISOString());
+    const gaps = [...boundaryGaps, ...validated.gaps].sort();
+    // Any missing closed slot in the requested range means the series does
+    // not cover the request: report it as stale alongside the explicit gaps.
+    const stale = validated.stale || boundaryGaps.length > 0;
+    return { asset: symbol, interval, candles: validated.candles, gaps, stale };
   }
 }

@@ -383,6 +383,102 @@ describe("KrakenPaperMarketData", () => {
     ).rejects.toThrow("kraken no closed candles in range");
   });
 
+  it("rejects null volume instead of reading it as zero", async () => {
+    const fetchImpl = vi.fn(async () =>
+      response({
+        result: {
+          XBTUSDT: [[1796374800, "10", "12", "9", "11", "10.5", null, 3]],
+          last: 1796382000,
+        },
+      }),
+    );
+    const market = new KrakenPaperMarketData(fetchImpl, () => now);
+    const universe = {
+      capturedAt: now.toISOString(),
+      rankingSource: "coingecko" as const,
+      assets: [
+        {
+          rank: 1,
+          symbol: "BTC",
+          coinGeckoId: "bitcoin",
+          krakenPair: "XBTUSDT",
+        },
+      ],
+      excluded: [],
+    };
+
+    await expect(
+      market.fetchCandles(
+        universe,
+        "BTC",
+        "1h",
+        new Date("2026-12-04T09:00:00.000Z"),
+        now,
+        signal,
+      ),
+    ).rejects.toThrow("kraken invalid ohlc row");
+  });
+
+  it("reports requested but missing boundary candles as gaps and stale", async () => {
+    const fetchImpl = vi.fn(async () =>
+      response({
+        result: {
+          XBTUSDT: [
+            [1796378400, "11", "13", "10", "12", "11.5", "7", 4],
+            [1796382000, "12", "14", "11", "13", "12.5", "8", 5],
+          ],
+          last: 1796389200,
+        },
+      }),
+    );
+    const market = new KrakenPaperMarketData(fetchImpl, () => now);
+    const universe = {
+      capturedAt: now.toISOString(),
+      rankingSource: "coingecko" as const,
+      assets: [
+        {
+          rank: 1,
+          symbol: "BTC",
+          coinGeckoId: "bitcoin",
+          krakenPair: "XBTUSDT",
+        },
+      ],
+      excluded: [],
+    };
+
+    const result = await market.fetchCandles(
+      universe,
+      "BTC",
+      "1h",
+      new Date("2026-12-04T09:00:00.000Z"),
+      now,
+      signal,
+    );
+
+    expect(result.candles).toHaveLength(2);
+    expect(result.gaps).toEqual(["2026-12-04T09:00:00.000Z"]);
+    expect(result.stale).toBe(true);
+  });
+
+  it("does not mark a current feed stale", () => {
+    const result = validatePaperCandles(
+      [
+        {
+          timestamp: "2026-12-04T11:00:00.000Z",
+          open: 11,
+          high: 13,
+          low: 10,
+          close: 12,
+          volume: 7,
+        },
+      ],
+      "1h",
+      now,
+    );
+
+    expect(result.stale).toBe(false);
+  });
+
   it("surfaces provider rate limits instead of fabricating candles", async () => {
     const fetchImpl = vi.fn(async () => response({}, 429));
     const market = new KrakenPaperMarketData(fetchImpl, () => now);
