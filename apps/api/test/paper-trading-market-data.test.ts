@@ -132,14 +132,15 @@ describe("KrakenPaperMarketData", () => {
           { id: "ethereum", symbol: "eth", market_cap_rank: 2 },
           { id: "tether", symbol: "usdt", market_cap_rank: 3 },
           { id: "wrapped-bitcoin", symbol: "wbtc", market_cap_rank: 4 },
-          { id: "unknown", symbol: "unknown", market_cap_rank: 5 },
+          { id: "chainlink", symbol: "link", market_cap_rank: 5 },
+          { id: "unknown", symbol: "unknown", market_cap_rank: 6 },
         ]),
       )
       .mockResolvedValueOnce(
         response({
           result: {
             XBTUSDT: { wsname: "XBT/USDT", status: "online" },
-            WBTCUSDT: { wsname: "WBTC/USDT", status: "online" },
+            LINKUSDT: { wsname: "LINK/USDT", status: "online" },
           },
         }),
       );
@@ -150,16 +151,17 @@ describe("KrakenPaperMarketData", () => {
     expect(snapshot.assets).toEqual([
       { rank: 1, symbol: "BTC", coinGeckoId: "bitcoin", krakenPair: "XBTUSDT" },
       {
-        rank: 4,
-        symbol: "WBTC",
-        coinGeckoId: "wrapped-bitcoin",
-        krakenPair: "WBTCUSDT",
+        rank: 5,
+        symbol: "LINK",
+        coinGeckoId: "chainlink",
+        krakenPair: "LINKUSDT",
       },
     ]);
     expect(snapshot.excluded).toEqual([
       { rank: 2, symbol: "ETH", reason: "no_usdt_pair" },
       { rank: 3, symbol: "USDT", reason: "quote_asset" },
-      { rank: 5, symbol: "UNKNOWN", reason: "no_usdt_pair" },
+      { rank: 4, symbol: "WBTC", reason: "unmapped_asset" },
+      { rank: 6, symbol: "UNKNOWN", reason: "unmapped_asset" },
     ]);
     expect(snapshot.capturedAt).toBe(now.toISOString());
     expect(snapshot.ranking).toEqual([
@@ -189,6 +191,12 @@ describe("KrakenPaperMarketData", () => {
       },
       {
         rank: 5,
+        symbol: "LINK",
+        coinGeckoId: "chainlink",
+        marketCapUsd: null,
+      },
+      {
+        rank: 6,
         symbol: "UNKNOWN",
         coinGeckoId: "unknown",
         marketCapUsd: null,
@@ -258,6 +266,121 @@ describe("KrakenPaperMarketData", () => {
       ),
     ).rejects.toThrow("cancelled");
     expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects corrupt rows instead of reporting them as gaps", async () => {
+    const fetchImpl = vi.fn(async () =>
+      response({
+        result: {
+          XBTUSDT: [
+            [1796374800, "10", "12", "9", "11", "10.5", "5", 3],
+            ["bad", null],
+          ],
+          last: 1796382000,
+        },
+      }),
+    );
+    const market = new KrakenPaperMarketData(fetchImpl, () => now);
+    const universe = {
+      capturedAt: now.toISOString(),
+      rankingSource: "coingecko" as const,
+      assets: [
+        {
+          rank: 1,
+          symbol: "BTC",
+          coinGeckoId: "bitcoin",
+          krakenPair: "XBTUSDT",
+        },
+      ],
+      excluded: [],
+    };
+
+    await expect(
+      market.fetchCandles(
+        universe,
+        "BTC",
+        "1h",
+        new Date("2026-12-04T09:00:00.000Z"),
+        now,
+        signal,
+      ),
+    ).rejects.toThrow("kraken invalid ohlc row");
+  });
+
+  it("rejects ambiguous venue responses instead of guessing the pair", async () => {
+    const fetchImpl = vi.fn(async () =>
+      response({
+        result: {
+          XBTUSDT: [[1796374800, "10", "12", "9", "11", "10.5", "5", 3]],
+          OTHERUSDT: [[1796374800, "1", "2", "0.5", "1.5", "1.2", "9", 1]],
+          last: 1796382000,
+        },
+      }),
+    );
+    const market = new KrakenPaperMarketData(fetchImpl, () => now);
+    const universe = {
+      capturedAt: now.toISOString(),
+      rankingSource: "coingecko" as const,
+      assets: [
+        {
+          rank: 1,
+          symbol: "BTC",
+          coinGeckoId: "bitcoin",
+          krakenPair: "MISSINGUSDT",
+        },
+      ],
+      excluded: [],
+    };
+
+    await expect(
+      market.fetchCandles(
+        universe,
+        "BTC",
+        "1h",
+        new Date("2026-12-04T09:00:00.000Z"),
+        now,
+        signal,
+      ),
+    ).rejects.toThrow("kraken ambiguous ohlc rows");
+  });
+
+  it("throws when no closed candles exist in range instead of resolving empty", async () => {
+    const fetchImpl = vi.fn(async () =>
+      response({
+        result: {
+          XBTUSDT: [[1796378400, "11", "13", "10", "12", "11.5", "7", 4]],
+          last: 1796382000,
+        },
+      }),
+    );
+    const market = new KrakenPaperMarketData(
+      fetchImpl,
+      () => new Date("2026-12-04T09:30:00.000Z"),
+    );
+    const universe = {
+      capturedAt: now.toISOString(),
+      rankingSource: "coingecko" as const,
+      assets: [
+        {
+          rank: 1,
+          symbol: "BTC",
+          coinGeckoId: "bitcoin",
+          krakenPair: "XBTUSDT",
+        },
+      ],
+      excluded: [],
+    };
+
+    await expect(
+      market.fetchCandles(
+        universe,
+        "BTC",
+        "1h",
+        new Date("2026-12-04T09:00:00.000Z"),
+        new Date("2026-12-04T09:30:00.000Z"),
+        signal,
+      ),
+    ).rejects.toThrow("kraken no closed candles in range");
   });
 
   it("surfaces provider rate limits instead of fabricating candles", async () => {

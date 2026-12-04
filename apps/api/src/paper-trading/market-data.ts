@@ -16,7 +16,6 @@ type RankedCoin = {
   market_cap?: unknown;
 };
 type KrakenPair = { wsname?: unknown; status?: unknown };
-type KrakenResponse = { result?: Record<string, unknown> };
 type CoinGeckoResponse = readonly RankedCoin[];
 
 const KRAKEN_API = "https://api.kraken.com/0/public";
@@ -71,7 +70,7 @@ function rankedSymbol(coin: RankedCoin): string | undefined {
     return undefined;
   const symbol = coin.symbol.toUpperCase();
   const knownId = COINGECKO_IDS[symbol];
-  return knownId === undefined || knownId === coin.id ? symbol : undefined;
+  return knownId !== undefined && knownId === coin.id ? symbol : undefined;
 }
 
 function intervalFor(value: string): PaperCandleInterval {
@@ -80,13 +79,13 @@ function intervalFor(value: string): PaperCandleInterval {
   throw new Error("unsupported candle interval");
 }
 
-function toCandle(row: unknown): PaperCandle | undefined {
-  if (!Array.isArray(row) || row.length < 7) return undefined;
-  const timestamp = Number(row[0]);
-  const timestampMs = timestamp * 1000;
+function parseCandleRow(row: unknown): PaperCandle {
+  if (!Array.isArray(row) || row.length < 7)
+    throw new Error("kraken invalid ohlc row");
+  const timestampMs = Number(row[0]) * 1000;
   if (!Number.isFinite(timestampMs) || Math.abs(timestampMs) > 8.64e15)
-    return undefined;
-  const candle: PaperCandle = {
+    throw new Error("kraken invalid ohlc row");
+  return {
     timestamp: new Date(timestampMs).toISOString(),
     open: Number(row[1]),
     high: Number(row[2]),
@@ -94,7 +93,43 @@ function toCandle(row: unknown): PaperCandle | undefined {
     close: Number(row[4]),
     volume: Number(row[6]),
   };
-  return candle;
+}
+
+function assertValidCandle(
+  candle: PaperCandle,
+  step: number,
+  previous: number | undefined,
+): void {
+  const values = [
+    candle.open,
+    candle.high,
+    candle.low,
+    candle.close,
+    candle.volume,
+  ];
+  if (!values.every(Number.isFinite))
+    throw new Error("candle values must be finite");
+  if (
+    candle.open <= 0 ||
+    candle.high <= 0 ||
+    candle.low <= 0 ||
+    candle.close <= 0 ||
+    candle.volume < 0 ||
+    candle.low > Math.min(candle.open, candle.close) ||
+    candle.high < Math.max(candle.open, candle.close) ||
+    candle.low > candle.high
+  )
+    throw new Error("invalid OHLC values");
+  const timestamp = Date.parse(candle.timestamp);
+  if (
+    !Number.isFinite(timestamp) ||
+    new Date(timestamp).toISOString() !== candle.timestamp
+  )
+    throw new Error("invalid candle timestamp");
+  if (timestamp % step !== 0)
+    throw new Error("candle timestamp is not interval aligned");
+  if (previous !== undefined && timestamp <= previous)
+    throw new Error("candles must be ordered");
 }
 
 export function validatePaperCandles(
@@ -106,39 +141,8 @@ export function validatePaperCandles(
   const step = INTERVAL_SECONDS[interval] * 1000;
   const candles = [...input];
   for (let i = 0; i < candles.length; i++) {
-    const candle = candles[i]!;
-    const values = [
-      candle.open,
-      candle.high,
-      candle.low,
-      candle.close,
-      candle.volume,
-    ];
-    if (!values.every(Number.isFinite))
-      throw new Error("candle values must be finite");
-    if (
-      candle.open <= 0 ||
-      candle.high <= 0 ||
-      candle.low <= 0 ||
-      candle.close <= 0 ||
-      candle.volume < 0 ||
-      candle.low > Math.min(candle.open, candle.close) ||
-      candle.high < Math.max(candle.open, candle.close) ||
-      candle.low > candle.high
-    )
-      throw new Error("invalid OHLC values");
-    const timestamp = Date.parse(candle.timestamp);
-    if (
-      !Number.isFinite(timestamp) ||
-      new Date(timestamp).toISOString() !== candle.timestamp
-    )
-      throw new Error("invalid candle timestamp");
-    if (timestamp % step !== 0)
-      throw new Error("candle timestamp is not interval aligned");
-    if (i > 0) {
-      const previous = Date.parse(candles[i - 1]!.timestamp);
-      if (timestamp <= previous) throw new Error("candles must be ordered");
-    }
+    const previous = i > 0 ? Date.parse(candles[i - 1]!.timestamp) : undefined;
+    assertValidCandle(candles[i]!, step, previous);
   }
   const gaps: string[] = [];
   for (let i = 1; i < candles.length; i++) {
@@ -273,12 +277,19 @@ export class KrakenPaperMarketData {
     const body: unknown = await response.json();
     if (!isRecord(body) || !isRecord(body.result))
       throw new Error("kraken invalid ohlc");
-    const rows = Object.values(body.result).find(Array.isArray);
+    const result = body.result as Record<string, unknown>;
+    const exactRows = result[asset.krakenPair];
+    let rows: unknown = exactRows;
+    if (rows === undefined) {
+      const arrays = Object.values(result).filter(Array.isArray);
+      if (arrays.length !== 1) throw new Error("kraken ambiguous ohlc rows");
+      rows = arrays[0];
+    }
     if (!Array.isArray(rows)) throw new Error("kraken missing ohlc rows");
+    if (rows.length === 0) throw new Error("kraken missing ohlc rows");
     const step = INTERVAL_SECONDS[interval] * 1000;
     const candles = rows
-      .map(toCandle)
-      .filter((candle): candle is PaperCandle => candle !== undefined)
+      .map(parseCandleRow)
       .filter((candle) => {
         const time = Date.parse(candle.timestamp);
         return (
@@ -288,6 +299,8 @@ export class KrakenPaperMarketData {
         );
       })
       .sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp));
+    if (candles.length === 0)
+      throw new Error("kraken no closed candles in range");
     const validated = validatePaperCandles(candles, interval, this.now());
     return { asset: symbol, interval, ...validated };
   }
