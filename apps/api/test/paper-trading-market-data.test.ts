@@ -479,6 +479,146 @@ describe("KrakenPaperMarketData", () => {
     expect(result.stale).toBe(false);
   });
 
+  it("marks internal gaps stale even when the latest candle is fresh", async () => {
+    const at = (iso: string): number => Date.parse(iso) / 1000;
+    const fetchImpl = vi.fn(async () =>
+      response({
+        result: {
+          XBTUSDT: [
+            [
+              at("2026-12-04T09:00:00.000Z"),
+              "10",
+              "12",
+              "9",
+              "11",
+              "10.5",
+              "5",
+              3,
+            ],
+            [
+              at("2026-12-04T11:00:00.000Z"),
+              "12",
+              "14",
+              "11",
+              "13",
+              "12.5",
+              "8",
+              5,
+            ],
+          ],
+          last: at("2026-12-04T12:00:00.000Z"),
+        },
+      }),
+    );
+    const market = new KrakenPaperMarketData(
+      fetchImpl,
+      () => new Date("2026-12-04T12:00:30.000Z"),
+    );
+    const universe = {
+      capturedAt: now.toISOString(),
+      rankingSource: "coingecko" as const,
+      assets: [
+        {
+          rank: 1,
+          symbol: "BTC",
+          coinGeckoId: "bitcoin",
+          krakenPair: "XBTUSDT",
+        },
+      ],
+      excluded: [],
+    };
+
+    const result = await market.fetchCandles(
+      universe,
+      "BTC",
+      "1h",
+      new Date("2026-12-04T09:00:00.000Z"),
+      new Date("2026-12-04T12:00:00.000Z"),
+      signal,
+    );
+
+    expect(result.candles).toHaveLength(2);
+    expect(result.gaps).toEqual(["2026-12-04T10:00:00.000Z"]);
+    expect(result.stale).toBe(true);
+  });
+
+  it("excludes the still-forming row using kraken last even after the boundary", async () => {
+    const at = (iso: string): number => Date.parse(iso) / 1000;
+    const fetchImpl = vi.fn(async () =>
+      response({
+        result: {
+          XBTUSDT: [
+            [
+              at("2026-12-04T09:00:00.000Z"),
+              "10",
+              "12",
+              "9",
+              "11",
+              "10.5",
+              "5",
+              3,
+            ],
+            [
+              at("2026-12-04T10:00:00.000Z"),
+              "11",
+              "13",
+              "10",
+              "12",
+              "11.5",
+              "7",
+              4,
+            ],
+            [
+              at("2026-12-04T11:00:00.000Z"),
+              "12",
+              "14",
+              "11",
+              "13",
+              "12.5",
+              "8",
+              5,
+            ],
+          ],
+          last: at("2026-12-04T11:00:00.000Z"),
+        },
+      }),
+    );
+    // Sampled while 11:00 was still forming, processed after it closed.
+    const market = new KrakenPaperMarketData(
+      fetchImpl,
+      () => new Date("2026-12-04T12:00:01.000Z"),
+    );
+    const universe = {
+      capturedAt: now.toISOString(),
+      rankingSource: "coingecko" as const,
+      assets: [
+        {
+          rank: 1,
+          symbol: "BTC",
+          coinGeckoId: "bitcoin",
+          krakenPair: "XBTUSDT",
+        },
+      ],
+      excluded: [],
+    };
+
+    const result = await market.fetchCandles(
+      universe,
+      "BTC",
+      "1h",
+      new Date("2026-12-04T09:00:00.000Z"),
+      new Date("2026-12-04T12:00:01.000Z"),
+      signal,
+    );
+
+    expect(result.candles.map((candle) => candle.timestamp)).toEqual([
+      "2026-12-04T09:00:00.000Z",
+      "2026-12-04T10:00:00.000Z",
+    ]);
+    expect(result.gaps).toEqual(["2026-12-04T11:00:00.000Z"]);
+    expect(result.stale).toBe(true);
+  });
+
   it("surfaces provider rate limits instead of fabricating candles", async () => {
     const fetchImpl = vi.fn(async () => response({}, 429));
     const market = new KrakenPaperMarketData(fetchImpl, () => now);

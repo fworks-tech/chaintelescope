@@ -301,6 +301,17 @@ export class KrakenPaperMarketData {
     if (!Array.isArray(rows)) throw new Error("kraken missing ohlc rows");
     if (rows.length === 0) throw new Error("kraken missing ohlc rows");
     const step = INTERVAL_SECONDS[interval] * 1000;
+    const nowMs = this.now().getTime();
+    // Kraken's `last` is the poll cursor for new committed data: rows at or
+    // past it were still forming when sampled, even if the local clock has
+    // since crossed the interval boundary.
+    const lastUpdate = result.last;
+    const formingSince =
+      typeof lastUpdate === "number" && Number.isFinite(lastUpdate)
+        ? lastUpdate * 1000
+        : undefined;
+    const cutoff =
+      formingSince === undefined ? nowMs : Math.min(nowMs, formingSince);
     const candles = rows
       .map(parseCandleRow)
       .filter((candle) => {
@@ -308,14 +319,16 @@ export class KrakenPaperMarketData {
         return (
           time >= since.getTime() &&
           time + step <= until.getTime() &&
-          time + step <= this.now().getTime()
+          time + step <= cutoff &&
+          (formingSince === undefined || time < formingSince)
         );
       })
       .sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp));
     if (candles.length === 0)
       throw new Error("kraken no closed candles in range");
     const validated = validatePaperCandles(candles, interval, this.now());
-    const nowMs = this.now().getTime();
+    // Expected coverage follows the wall clock: a slot Kraken sampled while
+    // still forming is excluded above but still reported as a gap here.
     const horizon = Math.min(until.getTime(), Math.floor(nowMs / step) * step);
     const firstExpected = Math.ceil(since.getTime() / step) * step;
     const have = new Set(candles.map((candle) => Date.parse(candle.timestamp)));
@@ -337,7 +350,7 @@ export class KrakenPaperMarketData {
     const gaps = [...boundaryGaps, ...validated.gaps].sort();
     // Any missing closed slot in the requested range means the series does
     // not cover the request: report it as stale alongside the explicit gaps.
-    const stale = validated.stale || boundaryGaps.length > 0;
+    const stale = validated.stale || gaps.length > 0;
     return { asset: symbol, interval, candles: validated.candles, gaps, stale };
   }
 }
