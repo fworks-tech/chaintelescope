@@ -6,6 +6,7 @@
  */
 
 import type { Kysely } from "kysely";
+import { sql } from "kysely";
 import type {
   DB,
   PaperStrategyRow,
@@ -159,10 +160,10 @@ export class PaperStrategiesRepo {
             (qb) =>
               qb
                 .selectFrom("paper_strategy_versions as v")
-                .select((s) =>
-                  s.fn
-                    .coalesce(s.fn.max<number>("v.version_no"), s.val(0))
-                    .as("next"),
+                .select(
+                  sql<number>`coalesce(max("v"."version_no"), 0) + 1`.as(
+                    "next",
+                  ),
                 )
                 .whereRef("v.strategy_id", "=", "paper_strategies.id")
                 .as("version_no"),
