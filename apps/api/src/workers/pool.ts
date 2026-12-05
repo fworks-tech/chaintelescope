@@ -197,7 +197,7 @@ export class TaskPool<TName extends string, In, Out> {
 
     if (task.signal?.aborted) {
       task.reject(new Error("Task aborted by signal"));
-      this.dispatch();
+      queueMicrotask(() => this.dispatch());
       return;
     }
 
@@ -264,12 +264,13 @@ export class TaskPool<TName extends string, In, Out> {
         transfer,
       );
     } catch (error) {
+      availableSlot.worker.off("message", onMessage);
       cleanup();
       availableSlot.busy = false;
       task.reject(
         error instanceof Error ? error : new Error("Worker send failed"),
       );
-      this.dispatch();
+      queueMicrotask(() => this.dispatch());
     }
   }
 
