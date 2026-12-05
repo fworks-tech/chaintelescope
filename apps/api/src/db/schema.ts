@@ -106,6 +106,123 @@ export interface NewsletterSubscriptionsTable {
   created_at: Generated<Date>;
 }
 
+export type PaperRunKind = "backtest" | "live";
+
+export type PaperRunStatus =
+  | "pending"
+  | "running"
+  | "paused"
+  | "completed"
+  | "stopped"
+  | "failed"
+  | "cancelled";
+
+export type PaperOrderSide = "buy" | "sell";
+export type PaperOrderType = "market" | "limit";
+export type PaperOrderStatus =
+  "pending" | "open" | "filled" | "cancelled" | "rejected";
+
+export interface PaperStrategiesTable {
+  id: Generated<string>;
+  owner_id: string;
+  name: string;
+  description: Generated<string>;
+  enabled: Generated<boolean>;
+  created_at: Generated<Date>;
+  updated_at: Generated<Date>;
+}
+
+export interface PaperStrategyVersionsTable {
+  id: Generated<string>;
+  strategy_id: string;
+  version_no: number;
+  /** `JSONB`: o `pg` devolve objeto já parseado, nunca string. */
+  definition: ColumnType<unknown, string, string>;
+  indicator_set_version: string;
+  created_at: Generated<Date>;
+}
+
+export interface PaperRunsTable {
+  id: Generated<string>;
+  owner_id: string;
+  strategy_version_id: string;
+  kind: PaperRunKind;
+  status: Generated<PaperRunStatus>;
+  interval: "1h" | "1d";
+  date_from: Timestamp | null;
+  date_to: Timestamp | null;
+  /** NUMERIC volta como string no driver `pg`; converter na leitura. */
+  starting_balance: ColumnType<string, string | number, string | number>;
+  fee_bps: ColumnType<string, string | number, string | number>;
+  slippage_bps: ColumnType<string, string | number, string | number>;
+  data_source: Generated<string>;
+  /** `JSONB`: o `pg` devolve objeto já parseado, nunca string. */
+  universe: ColumnType<unknown, string, string>;
+  idempotency_key: string | null;
+  failure_reason: string | null;
+  created_at: Generated<Date>;
+  started_at: Timestamp | null;
+  finished_at: Timestamp | null;
+}
+
+export interface PaperPortfoliosTable {
+  run_id: string;
+  cash: ColumnType<string, string | number, string | number>;
+  last_market_data_at: Timestamp | null;
+  updated_at: Generated<Date>;
+}
+
+export interface PaperHoldingsTable {
+  run_id: string;
+  asset: string;
+  quantity: ColumnType<string, string | number, string | number>;
+}
+
+export interface PaperOrdersTable {
+  id: Generated<string>;
+  run_id: string;
+  side: PaperOrderSide;
+  type: PaperOrderType;
+  asset: string;
+  quantity: ColumnType<string, string | number, string | number>;
+  limit_price: ColumnType<string, string | number, string | number> | null;
+  status: Generated<PaperOrderStatus>;
+  idempotency_key: string;
+  decided_candle: Timestamp | null;
+  created_at: Generated<Date>;
+}
+
+export interface PaperFillsTable {
+  id: Generated<string>;
+  order_id: string;
+  asset: string;
+  quantity: ColumnType<string, string | number, string | number>;
+  price: ColumnType<string, string | number, string | number>;
+  fee: ColumnType<string, string | number, string | number>;
+  candle_ts: Timestamp;
+  filled_at: Generated<Date>;
+}
+
+export interface PaperCheckpointsTable {
+  run_id: string;
+  seq: number;
+  /** `JSONB`: o `pg` devolve objeto já parseado, nunca string. */
+  state: ColumnType<unknown, string, string>;
+  created_at: Generated<Date>;
+}
+
+export interface PaperRunMetricsTable {
+  run_id: string;
+  /** `JSONB`: o `pg` devolve objeto já parseado, nunca string. */
+  equity_curve: ColumnType<unknown, string, string>;
+  net_return: ColumnType<string, string | number, string | number>;
+  max_drawdown: ColumnType<string, string | number, string | number>;
+  win_rate: ColumnType<string, string | number, string | number>;
+  trade_count: number;
+  fees_total: ColumnType<string, string | number, string | number>;
+  computed_at: Generated<Date>;
+}
+
 export interface DB {
   assets: AssetsTable;
   news_items: NewsItemsTable;
@@ -117,8 +234,22 @@ export interface DB {
   scan_matches: ScanMatchesTable;
   blocklist_hashes: BlocklistHashesTable;
   newsletter_subscriptions: NewsletterSubscriptionsTable;
+  paper_strategies: PaperStrategiesTable;
+  paper_strategy_versions: PaperStrategyVersionsTable;
+  paper_runs: PaperRunsTable;
+  paper_portfolios: PaperPortfoliosTable;
+  paper_holdings: PaperHoldingsTable;
+  paper_orders: PaperOrdersTable;
+  paper_fills: PaperFillsTable;
+  paper_checkpoints: PaperCheckpointsTable;
+  paper_run_metrics: PaperRunMetricsTable;
 }
 
 export type ScanRow = Selectable<ScansTable>;
 export type NewsRow = Selectable<NewsItemsTable>;
 export type AssetRow = Selectable<AssetsTable>;
+export type PaperStrategyRow = Selectable<PaperStrategiesTable>;
+export type PaperStrategyVersionRow = Selectable<PaperStrategyVersionsTable>;
+export type PaperRunRow = Selectable<PaperRunsTable>;
+export type PaperOrderRow = Selectable<PaperOrdersTable>;
+export type PaperFillRow = Selectable<PaperFillsTable>;
