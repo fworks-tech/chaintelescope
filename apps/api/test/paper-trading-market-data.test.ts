@@ -506,7 +506,7 @@ describe("KrakenPaperMarketData", () => {
               5,
             ],
           ],
-          last: at("2026-12-04T12:00:00.000Z"),
+          last: at("2026-12-04T11:00:00.000Z"),
         },
       }),
     );
@@ -579,7 +579,7 @@ describe("KrakenPaperMarketData", () => {
               5,
             ],
           ],
-          last: at("2026-12-04T11:00:00.000Z"),
+          last: at("2026-12-04T10:00:00.000Z"),
         },
       }),
     );

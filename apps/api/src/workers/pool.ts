@@ -258,10 +258,19 @@ export class TaskPool<TName extends string, In, Out> {
     availableSlot.worker.on("message", onMessage);
 
     const transfer = task.transferList ? [...task.transferList] : [];
-    availableSlot.worker.postMessage(
-      { taskId, name: task.name, input: task.input },
-      transfer,
-    );
+    try {
+      availableSlot.worker.postMessage(
+        { taskId, name: task.name, input: task.input },
+        transfer,
+      );
+    } catch (error) {
+      cleanup();
+      availableSlot.busy = false;
+      task.reject(
+        error instanceof Error ? error : new Error("Worker send failed"),
+      );
+      this.dispatch();
+    }
   }
 
   public async destroy(): Promise<void> {

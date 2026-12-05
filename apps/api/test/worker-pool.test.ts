@@ -45,6 +45,22 @@ describe("Worker Threads TaskPool", () => {
     await pool.destroy();
   }, 10000);
 
+  it("rejects non-cloneable input and keeps serving later tasks", async () => {
+    const pool = new TaskPool<any, any, any>({ size: 1 });
+    const payload = JSON.stringify({
+      items: [{ id: "ok", title: "Fine" }],
+    });
+
+    await expect(
+      pool.run("parse-feed", { rawJson: payload, fn: () => {} }),
+    ).rejects.toThrow();
+
+    const validResult = await pool.run("parse-feed", { rawJson: payload });
+    expect(validResult.itemCount).toBe(1);
+
+    await pool.destroy();
+  }, 10000);
+
   it("does not leak memory over repeated task executions", async () => {
     const pool = new TaskPool<"parse-feed", { rawJson: string }, unknown>({
       size: 2,
