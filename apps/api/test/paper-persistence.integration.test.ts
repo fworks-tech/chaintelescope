@@ -175,7 +175,7 @@ describe.skipIf(!DATABASE_URL)("paper-trading persistence", () => {
     ).toBeUndefined();
     expect(() =>
       runs.transition(alice, run.id, "running", "pending", {}),
-    ).rejects.toThrow(InvalidPaperRunTransitionError);
+    ).toThrow(InvalidPaperRunTransitionError);
     // Wrong `from`: no row matches, no throw.
     expect(
       await runs.transition(alice, run.id, "pending", "cancelled"),
