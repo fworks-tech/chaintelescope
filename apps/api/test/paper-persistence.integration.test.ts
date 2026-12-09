@@ -330,9 +330,19 @@ describe.skipIf(!DATABASE_URL)("paper-trading persistence", () => {
         candleTs: "2026-11-02T01:00:00.000Z",
       }),
     ).rejects.toThrow("paper fill does not match the order");
+    // Exact decimals: differs from 0.1 only beyond double precision.
+    await expect(
+      ledger.recordFill(alice, first.order.id, {
+        asset: "BTC",
+        quantity: "0.100000000000000001",
+        price: 90000,
+        fee: 36,
+        candleTs: "2026-11-02T01:00:00.000Z",
+      }),
+    ).rejects.toThrow("paper fill does not match the order");
     const fill = await ledger.recordFill(alice, first.order.id, {
       asset: "BTC",
-      quantity: 0.1,
+      quantity: "0.1000", // same NUMERIC as the order's 0.1
       price: 90000,
       fee: 36,
       candleTs: "2026-11-02T01:00:00.000Z",

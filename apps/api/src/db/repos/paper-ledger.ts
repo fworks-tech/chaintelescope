@@ -6,6 +6,7 @@
  */
 
 import type { Kysely } from "kysely";
+import { sql } from "kysely";
 import type {
   DB,
   PaperFillRow,
@@ -255,13 +256,23 @@ export class PaperLedgerRepo {
     orderId: string,
     input: NewPaperFill,
   ): Promise<{ fill: PaperFillRow; created: boolean }> {
-    const order = await this.orderById(ownerId, orderId);
+    // Quantidade comparada como NUMERIC no banco: Number() equipara decimais
+    // distintos ("1" vs "1.000000000000000001").
+    const order = await this.db
+      .selectFrom("paper_orders as o")
+      .innerJoin("paper_runs as r", "r.id", "o.run_id")
+      .selectAll("o")
+      .select(
+        sql<boolean>`o.quantity = ${input.quantity}::numeric`.as(
+          "same_quantity",
+        ),
+      )
+      .where("o.id", "=", orderId)
+      .where("r.owner_id", "=", ownerId)
+      .executeTakeFirst();
     if (!order) throw new Error("paper order not found");
     // MVP: um fill integral por ordem (#225) — nada de parcial ou outro ativo.
-    if (
-      order.asset !== input.asset ||
-      Number(order.quantity) !== Number(input.quantity)
-    ) {
+    if (order.asset !== input.asset || !order.same_quantity) {
       throw new Error("paper fill does not match the order");
     }
     const inserted = await this.db
