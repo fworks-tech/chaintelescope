@@ -85,31 +85,3 @@ export interface PaperCandleSeries {
   readonly gaps: readonly string[];
   readonly stale: boolean;
 }
-
-/** Indicator reference inside a strategy definition (formulas in #223). */
-export interface PaperIndicatorRef {
-  readonly id: string;
-  readonly type: "SMA" | "EMA" | "RSI" | "MACD" | "BB" | "VOLUME";
-  readonly params: Readonly<Record<string, number>>;
-}
-
-/** Single comparison; combinators below form AND/OR groups. */
-export interface PaperRuleCondition {
-  readonly left: string;
-  readonly op: "gt" | "lt" | "crossAbove" | "crossBelow";
-  readonly right: string;
-}
-
-export interface PaperRuleGroup {
-  readonly op: "and" | "or";
-  readonly conditions: readonly (PaperRuleCondition | PaperRuleGroup)[];
-}
-
-/** Validated rule set stored in `paper_strategy_versions.definition`. */
-export interface PaperStrategyDefinition {
-  readonly assets: readonly string[];
-  readonly interval: PaperCandleInterval;
-  readonly indicators: readonly PaperIndicatorRef[];
-  readonly entry: PaperRuleGroup;
-  readonly exit: PaperRuleGroup;
-}
