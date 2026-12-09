@@ -1,0 +1,9 @@
+DROP TABLE IF EXISTS paper_run_metrics;
+DROP TABLE IF EXISTS paper_checkpoints;
+DROP TABLE IF EXISTS paper_fills;
+DROP TABLE IF EXISTS paper_orders;
+DROP TABLE IF EXISTS paper_holdings;
+DROP TABLE IF EXISTS paper_portfolios;
+DROP TABLE IF EXISTS paper_runs;
+DROP TABLE IF EXISTS paper_strategy_versions;
+DROP TABLE IF EXISTS paper_strategies;

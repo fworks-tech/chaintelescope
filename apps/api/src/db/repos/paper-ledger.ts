@@ -1,0 +1,396 @@
+/**
+ * @fileoverview Ledger virtual do paper-trading: carteira, posições, ordens,
+ * fills, checkpoints e métricas. Toda leitura/escrita confere o dono via
+ * `paper_runs` — tabelas filhas não carregam `owner_id`.
+ * @module api/db/repos/paper-ledger
+ */
+
+import type { Kysely } from "kysely";
+import { sql } from "kysely";
+import type {
+  DB,
+  PaperFillRow,
+  PaperOrderRow,
+  PaperOrderSide,
+  PaperOrderStatus,
+  PaperOrderType,
+} from "../schema.js";
+
+export interface NewPaperOrder {
+  readonly side: PaperOrderSide;
+  readonly type: PaperOrderType;
+  readonly asset: string;
+  readonly quantity: number | string;
+  readonly limitPrice?: number | string | null;
+  readonly idempotencyKey: string;
+  readonly decidedCandle?: string | null;
+}
+
+export interface NewPaperFill {
+  readonly asset: string;
+  readonly quantity: number | string;
+  readonly price: number | string;
+  readonly fee: number | string;
+  readonly candleTs: string;
+}
+
+export interface PaperRunMetrics {
+  readonly equityCurve: unknown;
+  readonly netReturn: number | string;
+  readonly maxDrawdown: number | string;
+  readonly winRate: number | string;
+  readonly tradeCount: number;
+  readonly feesTotal: number | string;
+}
+
+async function ownedRunId(
+  db: Kysely<DB>,
+  ownerId: string,
+  runId: string,
+): Promise<string | undefined> {
+  const row = await db
+    .selectFrom("paper_runs")
+    .select("id")
+    .where("id", "=", runId)
+    .where("owner_id", "=", ownerId)
+    .executeTakeFirst();
+  return row?.id;
+}
+
+export class PaperLedgerRepo {
+  constructor(private readonly db: Kysely<DB>) {}
+
+  /**
+   * @param {string} ownerId - Dono do run.
+   * @param {string} runId - UUID do run.
+   * @param {number | string} cash - Saldo inicial virtual.
+   */
+  async initPortfolio(
+    ownerId: string,
+    runId: string,
+    cash: number | string,
+  ): Promise<void> {
+    if ((await ownedRunId(this.db, ownerId, runId)) === undefined) {
+      throw new Error("paper run not found");
+    }
+    await this.db
+      .insertInto("paper_portfolios")
+      .values({ run_id: runId, cash })
+      .execute();
+  }
+
+  /** @param {string} ownerId - Dono do run. */
+  portfolioByRun(ownerId: string, runId: string) {
+    return this.db
+      .selectFrom("paper_portfolios as p")
+      .selectAll("p")
+      .innerJoin("paper_runs as r", "r.id", "p.run_id")
+      .where("p.run_id", "=", runId)
+      .where("r.owner_id", "=", ownerId)
+      .executeTakeFirst();
+  }
+
+  /** @param {string} ownerId - Dono do run. */
+  async setCash(
+    ownerId: string,
+    runId: string,
+    cash: number | string,
+  ): Promise<void> {
+    if ((await ownedRunId(this.db, ownerId, runId)) === undefined) {
+      throw new Error("paper run not found");
+    }
+    await this.db
+      .updateTable("paper_portfolios")
+      .set({ cash, updated_at: new Date() })
+      .where("run_id", "=", runId)
+      .execute();
+  }
+
+  /** @param {string} ownerId - Dono do run. */
+  async touchMarketData(
+    ownerId: string,
+    runId: string,
+    at: Date,
+  ): Promise<void> {
+    if ((await ownedRunId(this.db, ownerId, runId)) === undefined) {
+      throw new Error("paper run not found");
+    }
+    await this.db
+      .updateTable("paper_portfolios")
+      .set({ last_market_data_at: at, updated_at: new Date() })
+      .where("run_id", "=", runId)
+      .execute();
+  }
+
+  /** @param {string} ownerId - Dono do run. */
+  holdingsByRun(ownerId: string, runId: string) {
+    return this.db
+      .selectFrom("paper_holdings as h")
+      .selectAll("h")
+      .innerJoin("paper_runs as r", "r.id", "h.run_id")
+      .where("h.run_id", "=", runId)
+      .where("r.owner_id", "=", ownerId)
+      .execute();
+  }
+
+  /**
+   * @param {string} ownerId - Dono do run.
+   * @param {string} runId - UUID do run.
+   */
+  async setHolding(
+    ownerId: string,
+    runId: string,
+    asset: string,
+    quantity: number | string,
+  ): Promise<void> {
+    if ((await ownedRunId(this.db, ownerId, runId)) === undefined) {
+      throw new Error("paper run not found");
+    }
+    await this.db
+      .insertInto("paper_holdings")
+      .values({ run_id: runId, asset, quantity })
+      .onConflict((oc) =>
+        oc.columns(["run_id", "asset"]).doUpdateSet({ quantity }),
+      )
+      .execute();
+  }
+
+  /**
+   * Ordem idempotente: o replay com a mesma chave devolve a ordem existente.
+   *
+   * @param {string} ownerId - Dono do run.
+   * @param {string} runId - UUID do run.
+   */
+  async placeOrder(
+    ownerId: string,
+    runId: string,
+    input: NewPaperOrder,
+  ): Promise<{ order: PaperOrderRow; created: boolean }> {
+    if ((await ownedRunId(this.db, ownerId, runId)) === undefined) {
+      throw new Error("paper run not found");
+    }
+    const inserted = await this.db
+      .insertInto("paper_orders")
+      .values({
+        run_id: runId,
+        side: input.side,
+        type: input.type,
+        asset: input.asset,
+        quantity: input.quantity,
+        limit_price: input.limitPrice ?? null,
+        idempotency_key: input.idempotencyKey,
+        decided_candle: input.decidedCandle ?? null,
+      })
+      .onConflict((oc) => oc.columns(["run_id", "idempotency_key"]).doNothing())
+      .returningAll()
+      .executeTakeFirst();
+    if (inserted) return { order: inserted, created: true };
+    const existing = await this.db
+      .selectFrom("paper_orders")
+      .selectAll()
+      .where("run_id", "=", runId)
+      .where("idempotency_key", "=", input.idempotencyKey)
+      .executeTakeFirstOrThrow();
+    return { order: existing, created: false };
+  }
+
+  /** @param {string} ownerId - Dono do run. */
+  orderById(ownerId: string, orderId: string) {
+    return this.db
+      .selectFrom("paper_orders as o")
+      .selectAll("o")
+      .innerJoin("paper_runs as r", "r.id", "o.run_id")
+      .where("o.id", "=", orderId)
+      .where("r.owner_id", "=", ownerId)
+      .executeTakeFirst();
+  }
+
+  /** @param {string} ownerId - Dono do run. */
+  ordersByRun(
+    ownerId: string,
+    runId: string,
+    status?: PaperOrderStatus,
+  ): Promise<PaperOrderRow[]> {
+    let query = this.db
+      .selectFrom("paper_orders as o")
+      .selectAll("o")
+      .innerJoin("paper_runs as r", "r.id", "o.run_id")
+      .where("o.run_id", "=", runId)
+      .where("r.owner_id", "=", ownerId);
+    if (status !== undefined) {
+      query = query.where("o.status", "=", status);
+    }
+    return query.orderBy("o.created_at", "asc").execute();
+  }
+
+  /**
+   * @param {string} ownerId - Dono do run.
+   * @param {string} orderId - UUID da ordem.
+   */
+  setOrderStatus(
+    ownerId: string,
+    orderId: string,
+    from: PaperOrderStatus,
+    to: PaperOrderStatus,
+  ): Promise<PaperOrderRow | undefined> {
+    return this.db
+      .updateTable("paper_orders as o")
+      .set({ status: to })
+      .from("paper_runs as r")
+      .whereRef("r.id", "=", "o.run_id")
+      .where("o.id", "=", orderId)
+      .where("r.owner_id", "=", ownerId)
+      .where("o.status", "=", from)
+      .returningAll("o")
+      .executeTakeFirst();
+  }
+
+  /**
+   * Um fill por ordem (MVP, sem parcial): o replay devolve o fill existente.
+   *
+   * @param {string} ownerId - Dono do run.
+   * @param {string} orderId - UUID da ordem.
+   */
+  async recordFill(
+    ownerId: string,
+    orderId: string,
+    input: NewPaperFill,
+  ): Promise<{ fill: PaperFillRow; created: boolean }> {
+    // Quantidade comparada como NUMERIC no banco: Number() equipara decimais
+    // distintos ("1" vs "1.000000000000000001").
+    const order = await this.db
+      .selectFrom("paper_orders as o")
+      .innerJoin("paper_runs as r", "r.id", "o.run_id")
+      .selectAll("o")
+      .select(
+        sql<boolean>`o.quantity = ${input.quantity}::numeric`.as(
+          "same_quantity",
+        ),
+      )
+      .where("o.id", "=", orderId)
+      .where("r.owner_id", "=", ownerId)
+      .executeTakeFirst();
+    if (!order) throw new Error("paper order not found");
+    // MVP: um fill integral por ordem (#225) — nada de parcial ou outro ativo.
+    if (order.asset !== input.asset || !order.same_quantity) {
+      throw new Error("paper fill does not match the order");
+    }
+    const inserted = await this.db
+      .insertInto("paper_fills")
+      .values({
+        order_id: orderId,
+        asset: input.asset,
+        quantity: input.quantity,
+        price: input.price,
+        fee: input.fee,
+        candle_ts: input.candleTs,
+      })
+      .onConflict((oc) => oc.column("order_id").doNothing())
+      .returningAll()
+      .executeTakeFirst();
+    if (inserted) return { fill: inserted, created: true };
+    const existing = await this.db
+      .selectFrom("paper_fills")
+      .selectAll()
+      .where("order_id", "=", orderId)
+      .executeTakeFirstOrThrow();
+    return { fill: existing, created: false };
+  }
+
+  /** @param {string} ownerId - Dono do run. */
+  fillsByRun(ownerId: string, runId: string) {
+    return this.db
+      .selectFrom("paper_fills as f")
+      .selectAll("f")
+      .innerJoin("paper_orders as o", "o.id", "f.order_id")
+      .innerJoin("paper_runs as r", "r.id", "o.run_id")
+      .where("o.run_id", "=", runId)
+      .where("r.owner_id", "=", ownerId)
+      .orderBy("f.filled_at", "asc")
+      .execute();
+  }
+
+  /**
+   * @param {string} ownerId - Dono do run.
+   * @param {string} runId - UUID do run.
+   */
+  async saveCheckpoint(
+    ownerId: string,
+    runId: string,
+    seq: number,
+    state: unknown,
+  ): Promise<void> {
+    if ((await ownedRunId(this.db, ownerId, runId)) === undefined) {
+      throw new Error("paper run not found");
+    }
+    await this.db
+      .insertInto("paper_checkpoints")
+      .values({ run_id: runId, seq, state: JSON.stringify(state) })
+      .onConflict((oc) =>
+        oc.columns(["run_id", "seq"]).doUpdateSet({
+          state: JSON.stringify(state),
+        }),
+      )
+      .execute();
+  }
+
+  /** @param {string} ownerId - Dono do run. */
+  latestCheckpoint(ownerId: string, runId: string) {
+    return this.db
+      .selectFrom("paper_checkpoints as c")
+      .selectAll("c")
+      .innerJoin("paper_runs as r", "r.id", "c.run_id")
+      .where("c.run_id", "=", runId)
+      .where("r.owner_id", "=", ownerId)
+      .orderBy("c.seq", "desc")
+      .limit(1)
+      .executeTakeFirst();
+  }
+
+  /**
+   * @param {string} ownerId - Dono do run.
+   * @param {string} runId - UUID do run.
+   */
+  async saveMetrics(
+    ownerId: string,
+    runId: string,
+    metrics: PaperRunMetrics,
+  ): Promise<void> {
+    if ((await ownedRunId(this.db, ownerId, runId)) === undefined) {
+      throw new Error("paper run not found");
+    }
+    await this.db
+      .insertInto("paper_run_metrics")
+      .values({
+        run_id: runId,
+        equity_curve: JSON.stringify(metrics.equityCurve),
+        net_return: metrics.netReturn,
+        max_drawdown: metrics.maxDrawdown,
+        win_rate: metrics.winRate,
+        trade_count: metrics.tradeCount,
+        fees_total: metrics.feesTotal,
+      })
+      .onConflict((oc) =>
+        oc.column("run_id").doUpdateSet({
+          equity_curve: JSON.stringify(metrics.equityCurve),
+          net_return: metrics.netReturn,
+          max_drawdown: metrics.maxDrawdown,
+          win_rate: metrics.winRate,
+          trade_count: metrics.tradeCount,
+          fees_total: metrics.feesTotal,
+        }),
+      )
+      .execute();
+  }
+
+  /** @param {string} ownerId - Dono do run. */
+  metricsByRun(ownerId: string, runId: string) {
+    return this.db
+      .selectFrom("paper_run_metrics as m")
+      .selectAll("m")
+      .innerJoin("paper_runs as r", "r.id", "m.run_id")
+      .where("m.run_id", "=", runId)
+      .where("r.owner_id", "=", ownerId)
+      .executeTakeFirst();
+  }
+}
