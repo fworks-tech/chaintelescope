@@ -156,7 +156,11 @@ function validateIndicators(value: unknown, errors: Errors): IndicatorTypes {
       return;
     }
     const indicatorType = type as PaperIndicatorType;
-    if (typeof id === "string" && id !== "") types.set(id, indicatorType);
+    // Id duplicado mantém o primeiro tipo: a definição já é inválida, mas as
+    // referências não devem resolver contra o indicador errado.
+    if (typeof id === "string" && id !== "" && !types.has(id)) {
+      types.set(id, indicatorType);
+    }
 
     const params = item.params;
     if (!isRecord(params)) {

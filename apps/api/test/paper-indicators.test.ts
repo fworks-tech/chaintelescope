@@ -52,6 +52,12 @@ describe("paper indicators", () => {
     ).toEqual([null, null, 2, 3, 4]);
   });
 
+  it("keeps SMA(1) identical to the price", () => {
+    expect(
+      output({ id: "x", type: "SMA", params: { period: 1 } }, [0.1, 0.2]),
+    ).toEqual([0.1, 0.2]);
+  });
+
   it("computes EMA seeded by the first SMA", () => {
     expect(
       output({ id: "x", type: "EMA", params: { period: 3 } }, [1, 2, 3, 4, 5]),

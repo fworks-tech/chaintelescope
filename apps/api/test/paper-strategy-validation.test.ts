@@ -115,6 +115,26 @@ describe("validatePaperStrategyDefinition", () => {
     ).toContain("unsupported_indicator");
   });
 
+  it("resolves references against the first indicator of a duplicated id", () => {
+    const found = codes(
+      broken((d) => {
+        d.indicators = [
+          { id: "x", type: "SMA", params: { period: 5 } },
+          { id: "x", type: "MACD", params: { fast: 2, slow: 3, signal: 2 } },
+        ];
+        d.entry.conditions = [
+          {
+            left: { kind: "indicator", id: "x", output: "macd" },
+            op: "gt",
+            right: { kind: "constant", value: 0 },
+          },
+        ];
+      }),
+    );
+    expect(found).toContain("duplicate_indicator_id");
+    expect(found).toContain("unknown_indicator_output");
+  });
+
   it("validates indicator params", () => {
     expect(
       codes(

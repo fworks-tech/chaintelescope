@@ -86,6 +86,21 @@ describe("paper rule evaluation", () => {
     expect(entryOf([2, 1, 4], group)).toEqual([false, false, true]);
   });
 
+  it("never fires SMA(1) crossAbove the same close on decimals", () => {
+    const definition: PaperStrategyDefinition = {
+      assets: ["BTC"],
+      interval: "1h",
+      indicators: [{ id: "s", type: "SMA", params: { period: 1 } }],
+      entry: {
+        op: "and",
+        conditions: [{ left: sma, op: "crossAbove", right: close }],
+      },
+      exit: { op: "and", conditions: [] },
+    };
+    const signals = evaluateSignals(definition, candles([0.1, 0.2, 0.3]));
+    expect([...signals.entry]).toEqual([false, false, false]);
+  });
+
   it("never looks at future candles", () => {
     let seed = 7;
     const closes = Array.from({ length: 30 }, () => {

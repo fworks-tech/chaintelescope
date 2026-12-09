@@ -27,8 +27,10 @@ function sma(values: readonly number[], period: number): IndicatorValue[] {
   const out = empty(values.length);
   let sum = 0;
   for (let i = 0; i < values.length; i += 1) {
-    sum += values[i]!;
+    // Remove o expirado antes de somar o atual: SMA(1) fica idêntico ao preço,
+    // sem resíduo de ponto flutuante.
     if (i >= period) sum -= values[i - period]!;
+    sum += values[i]!;
     if (i >= period - 1) out[i] = sum / period;
   }
   return out;
