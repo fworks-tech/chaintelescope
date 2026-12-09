@@ -21,6 +21,7 @@ Single entry point for ChainTelescope documentation. If a doc is not listed here
 - [`adr/0009-mui-tailwind-ui-stack.md`](adr/0009-mui-tailwind-ui-stack.md) — MUI + Tailwind as the web UI stack, themed from the Streamlit tokens
 - [`adr/0010-serve-vs-feed.md`](adr/0010-serve-vs-feed.md) — Node serves as system of record, Python feeds via scheduled jobs
 - [`adr/0011-rights-gated-news-sources.md`](adr/0011-rights-gated-news-sources.md) — source permissions, review expiry, generated registry and media policy
+- [`adr/0012-paper-indicator-contracts.md`](adr/0012-paper-indicator-contracts.md) — paper-trading indicator formulas, warm-up, rule operands and versioning
 - [`adr/archive/`](adr/archive/) — superseded records (do not rewrite; see ADR-0007)
 
 ## Specs (canonical — `tasks/` retired)
