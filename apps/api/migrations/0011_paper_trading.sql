@@ -45,7 +45,8 @@ CREATE TABLE paper_runs (
   finished_at         TIMESTAMPTZ,
   UNIQUE (owner_id, idempotency_key),
   CHECK ((status IN ('completed', 'stopped', 'failed', 'cancelled')) = (finished_at IS NOT NULL)),
-  CHECK ((kind = 'backtest') = (date_from IS NOT NULL AND date_to IS NOT NULL))
+  CHECK ((kind = 'backtest') = (date_from IS NOT NULL AND date_to IS NOT NULL)),
+  CHECK (date_from IS NULL OR date_to IS NULL OR date_from <= date_to)
 );
 
 CREATE INDEX paper_runs_owner_idx ON paper_runs (owner_id, created_at DESC);

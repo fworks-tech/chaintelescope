@@ -48,14 +48,18 @@ describe.skipIf(!DATABASE_URL)("paper-trading persistence", () => {
 
   beforeAll(async () => {
     await migrate(handle.pool, "up");
-    const a = await auth.createUser({
-      email: "alice-paper@example.com",
-      passwordHash: "unused",
-    });
-    const b = await auth.createUser({
-      email: "bob-paper@example.com",
-      passwordHash: "unused",
-    });
+    // createUser devolve undefined se o e-mail já existe: reaproveita o usuário
+    // para a suíte rodar de novo no mesmo banco, sem reset.
+    const a =
+      (await auth.createUser({
+        email: "alice-paper@example.com",
+        passwordHash: "unused",
+      })) ?? (await auth.userByEmail("alice-paper@example.com"));
+    const b =
+      (await auth.createUser({
+        email: "bob-paper@example.com",
+        passwordHash: "unused",
+      })) ?? (await auth.userByEmail("bob-paper@example.com"));
     alice = a!.id;
     bob = b!.id;
   });
@@ -180,6 +184,36 @@ describe.skipIf(!DATABASE_URL)("paper-trading persistence", () => {
     expect(
       await runs.transition(alice, run.id, "pending", "cancelled"),
     ).toBeUndefined();
+
+    // Cross-owner pinned version is refused at creation.
+    await expect(
+      runs.create(bob, {
+        strategyVersionId: version!.id,
+        kind: "live",
+        interval: "1h",
+        startingBalance: 1000,
+        feeBps: 40,
+        slippageBps: 10,
+        universe: UNIVERSE,
+      }),
+    ).rejects.toThrow("paper strategy version not found");
+
+    // Backtests never pause, even from `running`.
+    const backtest = await runs.create(alice, {
+      strategyVersionId: version!.id,
+      kind: "backtest",
+      interval: "1h",
+      dateFrom: "2026-11-01T00:00:00.000Z",
+      dateTo: "2026-12-01T00:00:00.000Z",
+      startingBalance: 1000,
+      feeBps: 40,
+      slippageBps: 10,
+      universe: UNIVERSE,
+    });
+    await runs.transition(alice, backtest.id, "pending", "running");
+    expect(
+      await runs.transition(alice, backtest.id, "running", "paused"),
+    ).toBeUndefined();
   });
 
   test("database CHECKs reject incoherent rows", async () => {
@@ -201,6 +235,18 @@ describe.skipIf(!DATABASE_URL)("paper-trading persistence", () => {
           status, date_from, date_to)
          VALUES ($1, gen_random_uuid(), 'backtest', '1h', 100, 40, 10, '{}',
           'completed', now(), now())`,
+        [alice],
+      ),
+    ).rejects.toMatchObject({ code: "23514" });
+
+    // Backtest with reversed dates (both present, from > to).
+    await expect(
+      handle.pool.query(
+        `INSERT INTO paper_runs (owner_id, strategy_version_id, kind, interval,
+          starting_balance, fee_bps, slippage_bps, universe,
+          date_from, date_to)
+         VALUES ($1, gen_random_uuid(), 'backtest', '1h', 100, 40, 10, '{}',
+          '2026-12-01', '2026-11-01')`,
         [alice],
       ),
     ).rejects.toMatchObject({ code: "23514" });
@@ -265,6 +311,25 @@ describe.skipIf(!DATABASE_URL)("paper-trading persistence", () => {
     expect(
       await ledger.setOrderStatus(alice, first.order.id, "pending", "open"),
     ).toMatchObject({ status: "open" });
+    // MVP: fill must be the order's asset and full quantity.
+    await expect(
+      ledger.recordFill(alice, first.order.id, {
+        asset: "ETH",
+        quantity: 0.1,
+        price: 90000,
+        fee: 36,
+        candleTs: "2026-11-02T01:00:00.000Z",
+      }),
+    ).rejects.toThrow("paper fill does not match the order");
+    await expect(
+      ledger.recordFill(alice, first.order.id, {
+        asset: "BTC",
+        quantity: 0.05,
+        price: 90000,
+        fee: 36,
+        candleTs: "2026-11-02T01:00:00.000Z",
+      }),
+    ).rejects.toThrow("paper fill does not match the order");
     const fill = await ledger.recordFill(alice, first.order.id, {
       asset: "BTC",
       quantity: 0.1,

@@ -257,6 +257,13 @@ export class PaperLedgerRepo {
   ): Promise<{ fill: PaperFillRow; created: boolean }> {
     const order = await this.orderById(ownerId, orderId);
     if (!order) throw new Error("paper order not found");
+    // MVP: um fill integral por ordem (#225) — nada de parcial ou outro ativo.
+    if (
+      order.asset !== input.asset ||
+      Number(order.quantity) !== Number(input.quantity)
+    ) {
+      throw new Error("paper fill does not match the order");
+    }
     const inserted = await this.db
       .insertInto("paper_fills")
       .values({

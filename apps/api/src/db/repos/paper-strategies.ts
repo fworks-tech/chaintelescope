@@ -6,12 +6,12 @@
  */
 
 import type { Kysely } from "kysely";
-import { sql } from "kysely";
 import type {
   DB,
   PaperStrategyRow,
   PaperStrategyVersionRow,
 } from "../schema.js";
+import { withTx } from "../tx.js";
 
 export interface NewPaperStrategy {
   readonly name: string;
@@ -131,7 +131,8 @@ export class PaperStrategiesRepo {
   }
 
   /**
-   * Anexa a próxima versão (`max + 1`) numa única instrução.
+   * Anexa a próxima versão (`max + 1`) sob lock da linha da estratégia, para
+   * duas chamadas concorrentes não disputarem o mesmo `version_no`.
    *
    * @param {string} ownerId - Dono da estratégia.
    * @param {string} strategyId - UUID da estratégia.
@@ -144,37 +145,33 @@ export class PaperStrategiesRepo {
     strategyId: string,
     input: NewPaperStrategyVersion,
   ): Promise<PaperStrategyVersionRow | undefined> {
-    return this.db
-      .insertInto("paper_strategy_versions")
-      .columns([
-        "strategy_id",
-        "version_no",
-        "definition",
-        "indicator_set_version",
-      ])
-      .expression((eb) =>
-        eb
-          .selectFrom("paper_strategies")
-          .select([
-            "id as strategy_id",
-            (qb) =>
-              qb
-                .selectFrom("paper_strategy_versions as v")
-                .select(
-                  sql<number>`coalesce(max("v"."version_no"), 0) + 1`.as(
-                    "next",
-                  ),
-                )
-                .whereRef("v.strategy_id", "=", "paper_strategies.id")
-                .as("version_no"),
-            eb.val(JSON.stringify(input.definition)).as("definition"),
-            eb.val(input.indicatorSetVersion).as("indicator_set_version"),
-          ])
-          .where("paper_strategies.id", "=", strategyId)
-          .where("paper_strategies.owner_id", "=", ownerId),
-      )
-      .returningAll()
-      .executeTakeFirst();
+    return withTx(this.db, async (tx) => {
+      const owned = await tx
+        .selectFrom("paper_strategies")
+        .select("id")
+        .where("id", "=", strategyId)
+        .where("owner_id", "=", ownerId)
+        .forUpdate()
+        .executeTakeFirst();
+      if (!owned) return undefined;
+
+      const latest = await tx
+        .selectFrom("paper_strategy_versions")
+        .select((eb) => eb.fn.max<number>("version_no").as("max"))
+        .where("strategy_id", "=", strategyId)
+        .executeTakeFirst();
+
+      return tx
+        .insertInto("paper_strategy_versions")
+        .values({
+          strategy_id: strategyId,
+          version_no: Number(latest?.max ?? 0) + 1,
+          definition: JSON.stringify(input.definition),
+          indicator_set_version: input.indicatorSetVersion,
+        })
+        .returningAll()
+        .executeTakeFirst();
+    });
   }
 
   /**

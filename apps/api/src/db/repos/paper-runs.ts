@@ -55,6 +55,18 @@ export class PaperRunsRepo {
    * @returns {Promise<PaperRunRow>} O run novo ou o já existente.
    */
   async create(ownerId: string, input: NewPaperRun): Promise<PaperRunRow> {
+    // O FK só garante que a versão existe; o dono da estratégia é conferido aqui.
+    const version = await this.db
+      .selectFrom("paper_strategy_versions as v")
+      .innerJoin("paper_strategies as s", "s.id", "v.strategy_id")
+      .select("v.id")
+      .where("v.id", "=", input.strategyVersionId)
+      .where("s.owner_id", "=", ownerId)
+      .executeTakeFirst();
+    if (!version) throw new Error("paper strategy version not found");
+
+    // Chave vazia não identifica nada: mesmo tratamento de `null` no insert e no replay.
+    const idempotencyKey = input.idempotencyKey || null;
     const row = await this.db
       .insertInto("paper_runs")
       .values({
@@ -69,21 +81,24 @@ export class PaperRunsRepo {
         slippage_bps: input.slippageBps,
         data_source: input.dataSource ?? "kraken",
         universe: JSON.stringify(input.universe),
-        idempotency_key: input.idempotencyKey ?? null,
+        idempotency_key: idempotencyKey,
       })
       .onConflict((oc) =>
-        input.idempotencyKey
+        idempotencyKey
           ? oc.columns(["owner_id", "idempotency_key"]).doNothing()
           : oc.columns(["id"]).doNothing(),
       )
       .returningAll()
       .executeTakeFirst();
-    if (row ?? !input.idempotencyKey) return row as PaperRunRow;
+    if (row) return row;
+    if (idempotencyKey === null) {
+      throw new Error("paper run insert returned no row");
+    }
     return (await this.db
       .selectFrom("paper_runs")
       .selectAll()
       .where("owner_id", "=", ownerId)
-      .where("idempotency_key", "=", input.idempotencyKey as string)
+      .where("idempotency_key", "=", idempotencyKey)
       .executeTakeFirstOrThrow()) as PaperRunRow;
   }
 
@@ -153,14 +168,15 @@ export class PaperRunsRepo {
       values.failure_reason = patch.failureReason;
     }
 
-    return this.db
+    // `paused` é só do live; um backtest não tem o que pausar.
+    let query = this.db
       .updateTable("paper_runs")
       .set(values)
       .where("id", "=", id)
       .where("owner_id", "=", ownerId)
-      .where("status", "=", from)
-      .returningAll()
-      .executeTakeFirst();
+      .where("status", "=", from);
+    if (to === "paused") query = query.where("kind", "=", "live");
+    return query.returningAll().executeTakeFirst();
   }
 
   /**
