@@ -7,7 +7,7 @@ This document describes how ChainTelescope is structured today. For setup and ru
 The repository holds two stacks during the migration (target: three deployable apps — see [ADR-0008](adr/0008-monorepo-target-architecture.md)):
 
 1. **Python / Streamlit** (working, feature-frozen in `apps/python/`) — entrypoint in [`app.py`](../apps/python/app.py), routed pages under [`pages/`](../apps/python/pages/), UI modules under [`src/`](../apps/python/src/). The browser talks to a Streamlit server that reruns the entry script on interaction. This is what runs at the live URL today.
-2. **Node.js / TypeScript monorepo** (target, mid-migration) — Hapi.js API in [`apps/api`](../apps/api), React + Vite client in [`apps/web`](../apps/web), shared contracts in [`packages/shared`](../packages/shared). The API serves auth, scans, newsletter, `GET /api/news`, and `GET /api/price-trend` (`GET /api/snapshot` returns 503 until #122); `apps/web` has router + Dashboard + News + a Redux Toolkit News store, but is not yet at parity.
+2. **Node.js / TypeScript monorepo** (target, mid-migration) — Hapi.js API in [`apps/api`](../apps/api), React + Vite client in [`apps/web`](../apps/web), shared contracts in [`packages/shared`](../packages/shared). The API serves auth, scans, newsletter, `GET /api/news`, `GET /api/price-trend`, and the simulation-only paper-trading API + live runner (`GET /api/snapshot` returns 503 until #122); `apps/web` ships Dashboard, News, Login and the paper-trading surfaces (strategy builder, backtest/live detail) with Redux Toolkit stores for auth, news and paper, but alerts/risk/newsletter screens are still placeholders and it is not yet at Streamlit parity. In production the web app is served from Vercel (`vercel.json` rewrites `/api/*` to the Python-served API origin and `/auth`, `/paper`, `/scans`, `/newsletter/subscribe` to the Node ALB); the scheduled Python news job runs on ECS/EventBridge and writes `news_items` hourly.
 
 [`docs/port-inventory.md`](port-inventory.md) records what has actually been ported, file by file. Treat it as the source of truth over any milestone label.
 
@@ -61,7 +61,7 @@ flowchart LR
   Hapi --> DB
 ```
 
-What exists: `buildServer()` composes plugins (`db-pool`, `health`), `env.ts` validates the environment at import time, `hashing/` + `workers/` provide the non-blocking scan path, and the route surface covers health, auth, scans, newsletter, `GET /api/news`, and `GET /api/price-trend` (see `apps/api/test/matrix.integration.test.ts` for the pinned status matrix). The React client calls the API through `api/client.ts`; its News page uses a typed Redux Toolkit store with normalized entities, serializable errors, request-id guards and abortable lifecycle. What does not exist yet: `GET /api/snapshot` parity (returns 503 until news/alerts/kpi/risk land in #122), `alerts` routes, and a market-data scheduler. See [ADR-0001](adr/0001-node-ts-refactor.md) for the cutover decision and [ADR-0004](adr/0004-postgres-over-json-files.md) for the persistence direction.
+What exists: `buildServer()` composes plugins (`db-pool`, `health`), `env.ts` validates the environment at import time, `hashing/` + `workers/` provide the non-blocking scan path, and the route surface covers health, auth, scans, newsletter, `GET /api/news`, `GET /api/price-trend`, and the `/paper/...` strategy/backtest/live API with its in-process live runner (see `apps/api/test/matrix.integration.test.ts` for the pinned status matrix). The React client calls the API through `api/client.ts` (Node calls use `VITE_NODE_API_BASE_URL`, or the same origin in prod builds behind the `vercel.json` rewrites); its News page uses a typed Redux Toolkit store with normalized entities, serializable errors, request-id guards and abortable lifecycle, and the paper pages use the auth/paper stores (in-memory access token, refresh-cookie bootstrap, one 401-refresh retry). What does not exist yet: `GET /api/snapshot` parity (returns 503 until the remaining #122 deps land), `alerts` routes, and a market-data scheduler. See [ADR-0001](adr/0001-node-ts-refactor.md) for the cutover decision and [ADR-0004](adr/0004-postgres-over-json-files.md) for the persistence direction.
 
 ## Module map
 
@@ -212,6 +212,6 @@ Near-term architecture tracked in GitHub milestones (`Refactor M1`–`M6`):
 - Create the Postgres schema and ports the scan/ingest path onto it
 - Port the FastAPI surface to Hapi.js routes with Joi contracts and Boom errors
 - Add OWASP-compliant auth (Argon2id + rotating refresh tokens)
-- Grow the React shell (router + Dashboard + News + Redux Toolkit News store) into the remaining product surfaces
+- Grow the React app (Dashboard + News + Login + paper-trading surfaces) into the remaining product surfaces (alerts/risk/newsletter are still placeholders)
 - Ship profiling evidence (V8 profiles, event-loop lag, load-test SLOs) alongside the code
 - Retire the Streamlit pages once the React client reaches feature parity
