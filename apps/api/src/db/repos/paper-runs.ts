@@ -39,6 +39,8 @@ export interface NewPaperRun {
 
 export interface ListPaperRunsOptions {
   readonly status?: PaperRunStatus;
+  /** Filtro aplicado antes do LIMIT, senão runs do outro kind o escondem. */
+  readonly kind?: PaperRunKind;
   readonly limit?: number;
 }
 
@@ -136,6 +138,132 @@ export class PaperRunsRepo {
   }
 
   /**
+   * Runs live `running` de todos os donos, mais antigos primeiro. Uso
+   * interno do runner (#219): o worker precisa enxergar além do dono, e o
+   * claim exclusivo abaixo é o que impede dois workers no mesmo run.
+   *
+   * @param {number} limit - Máximo de runs devolvidos.
+   * @param {{ createdAtText: string; id: string }} [after] - Cursor keyset
+   *   da página anterior: sem ele, ticks bem-sucedidos (que não mudam
+   *   estado nem ordem) fazem o poller reprocessar sempre os mesmos dez
+   *   runs. O instante viaja como texto do Postgres (`created_at::text`)
+   *   porque `now()` tem microssegundos que um `Date` JS perde — com a
+   *   precisão truncada, a linha de fronteira passava `> cursor` de novo e
+   *   as páginas a repetiam (laço sem fim com página de tamanho 1).
+   * @returns {Promise<PaperRunRow[]>} Os runs ativos elegíveis a tick.
+   */
+  listActiveLiveRuns(
+    limit = 10,
+    after?: { createdAtText: string; id: string },
+  ): Promise<(PaperRunRow & { created_at_text: string })[]> {
+    let query = this.db
+      .selectFrom("paper_runs")
+      .selectAll()
+      .select(sql<string>`created_at::text`.as("created_at_text"))
+      .where("kind", "=", "live")
+      .where("status", "=", "running");
+    if (after !== undefined) {
+      query = query.where(
+        sql<boolean>`(created_at, id) > (${after.createdAtText}::timestamptz, ${after.id}::uuid)`,
+      );
+    }
+    return query
+      .orderBy("created_at", "asc")
+      .orderBy("id", "asc")
+      .limit(limit)
+      .execute() as Promise<(PaperRunRow & { created_at_text: string })[]>;
+  }
+
+  /**
+   * Reclama um run live para este worker com lease (ADR-0014). Um único
+   * UPDATE condicional: o Postgres serializa os competidores e só quem
+   * enxerga claim livre/vencido atualiza — os demais recebem `undefined`.
+   *
+   * @param {string} id - UUID do run.
+   * @param {string} claimToken - Token único desta aquisição (um por tick:
+   *   pause+resume do dono não pode deixar o tick antigo escrevendo com o
+   *   claim do novo; ver `pauseLiveIfClaimed`).
+   * @param {number} leaseMs - Duração do lease em ms.
+   * @param {Date} [now] - Relógio injetável dos testes.
+   * @returns {Promise<PaperRunRow | undefined>} O run reclamado, se venceu.
+   */
+  claimLiveRun(
+    id: string,
+    claimToken: string,
+    leaseMs: number,
+    now: Date = new Date(),
+  ): Promise<PaperRunRow | undefined> {
+    return this.db
+      .updateTable("paper_runs")
+      .set({
+        claim_owner: claimToken,
+        claim_expires_at: new Date(now.getTime() + leaseMs),
+      })
+      .where("id", "=", id)
+      .where("kind", "=", "live")
+      .where("status", "=", "running")
+      .where((eb) =>
+        eb.or([
+          eb("claim_expires_at", "is", null),
+          eb("claim_expires_at", "<=", now),
+        ]),
+      )
+      .returningAll()
+      .executeTakeFirst() as Promise<PaperRunRow | undefined>;
+  }
+
+  /**
+   * Libera o claim só se ele ainda for deste token (outro tick já pode tê-lo
+   * reclamado após pause+resume ou vencimento do lease).
+   *
+   * @param {string} id - UUID do run.
+   * @param {string} claimToken - Token desta aquisição.
+   */
+  async releaseClaim(id: string, claimToken: string): Promise<void> {
+    await this.db
+      .updateTable("paper_runs")
+      .set({ claim_owner: null, claim_expires_at: null })
+      .where("id", "=", id)
+      .where("claim_owner", "=", claimToken)
+      .execute();
+  }
+
+  /**
+   * Pausa por falha do tick somente se este tick ainda detém o claim: um
+   * fetch que falhou durante pause+resume não pode pausar o run já
+   * retomado (nem limpar o claim) do tick seguinte.
+   *
+   * @param {string} ownerId - Dono do run.
+   * @param {string} id - UUID do run.
+   * @param {string} claimToken - Token desta aquisição.
+   * @param {string} reason - `failure_reason` gravado.
+   * @returns {Promise<PaperRunRow | undefined>} O run pausado, se o claim era nosso.
+   */
+  pauseLiveIfClaimed(
+    ownerId: string,
+    id: string,
+    claimToken: string,
+    reason: string,
+  ): Promise<PaperRunRow | undefined> {
+    return this.db
+      .updateTable("paper_runs")
+      .set({
+        status: "paused",
+        failure_reason: reason,
+        finished_at: null,
+        claim_owner: null,
+        claim_expires_at: null,
+      })
+      .where("id", "=", id)
+      .where("owner_id", "=", ownerId)
+      .where("kind", "=", "live")
+      .where("status", "=", "running")
+      .where("claim_owner", "=", claimToken)
+      .returningAll()
+      .executeTakeFirst() as Promise<PaperRunRow | undefined>;
+  }
+
+  /**
    * Reconciliação de boot: backtest roda síncrono na requisição, então
    * `pending`/`running` velho demais é órfão de processo morto — ninguém
    * retoma. O corte é sobre o lease (`started_at` renovado por heartbeat
@@ -192,6 +320,9 @@ export class PaperRunsRepo {
     if (options.status !== undefined) {
       query = query.where("status", "=", options.status);
     }
+    if (options.kind !== undefined) {
+      query = query.where("kind", "=", options.kind);
+    }
     return query
       .orderBy("created_at", "desc")
       .orderBy("id", "desc")
@@ -220,6 +351,10 @@ export class PaperRunsRepo {
     assertPaperRunTransition(from, to);
 
     const values: Updateable<DB["paper_runs"]> = { status: to };
+    // Claim do live é por-tick: qualquer transição (inclusive reentrar em
+    // `running` pelo resume) devolve o run sem dono para o próximo claim.
+    values.claim_owner = null;
+    values.claim_expires_at = null;
     if (TERMINAL.has(to)) {
       values.finished_at = new Date();
     } else {

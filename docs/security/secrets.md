@@ -24,6 +24,7 @@ the tests are non-production fixtures and must never be reused.
 | `HOST`, `PORT` | No | `server.ts` | Listener bind | Platform setting |
 | `SCAN_DAEMON_ENABLED` | No | `server.ts` | Registers the scan daemon when a source adapter exists | Runtime config |
 | `SCAN_POLL_INTERVAL_MS`, `SCAN_CONCURRENCY` | No | `scans/plugin.ts` | Daemon polling and parallelism | Runtime config |
+| `PAPER_LIVE_ENABLED`, `PAPER_LIVE_POLL_INTERVAL_MS` | No | `routes/paper.ts`, `paper-trading/live.ts` | Live paper poller on/off and tick interval (read-only market data; no exchange credential exists) | Runtime config |
 
 The Python app's `NEWSLETTER_*`, provider keys and file-backed store are a
 separate, frozen surface and are not covered here.

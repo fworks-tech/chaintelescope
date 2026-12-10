@@ -5,7 +5,7 @@
  * @module api/db/repos/paper-ledger
  */
 
-import type { Kysely } from "kysely";
+import type { Kysely, Selectable } from "kysely";
 import { sql } from "kysely";
 import type {
   DB,
@@ -14,6 +14,7 @@ import type {
   PaperOrderSide,
   PaperOrderStatus,
   PaperOrderType,
+  PaperRunRow,
 } from "../schema.js";
 
 export interface NewPaperOrder {
@@ -32,6 +33,15 @@ export interface NewPaperFill {
   readonly price: number | string;
   readonly fee: number | string;
   readonly candleTs: string;
+}
+
+/** Leitura do detalhe live num único snapshot (ver `liveSnapshot`). */
+export interface PaperLiveSnapshot {
+  readonly run: PaperRunRow;
+  readonly portfolio: Selectable<DB["paper_portfolios"]> | undefined;
+  readonly holdings: Selectable<DB["paper_holdings"]>[];
+  readonly metrics: Selectable<DB["paper_run_metrics"]> | undefined;
+  readonly checkpoint: Selectable<DB["paper_checkpoints"]> | undefined;
 }
 
 export interface PaperRunMetrics {
@@ -76,6 +86,29 @@ export class PaperLedgerRepo {
     await this.db
       .insertInto("paper_portfolios")
       .values({ run_id: runId, cash })
+      .execute();
+  }
+
+  /**
+   * Variante idempotente do init: o tick do live chama a cada execução, e o
+   * replay não pode trocar o caixa já persistido pelo saldo inicial.
+   *
+   * @param {string} ownerId - Dono do run.
+   * @param {string} runId - UUID do run.
+   * @param {number | string} cash - Saldo inicial virtual.
+   */
+  async initPortfolioIfAbsent(
+    ownerId: string,
+    runId: string,
+    cash: number | string,
+  ): Promise<void> {
+    if ((await ownedRunId(this.db, ownerId, runId)) === undefined) {
+      throw new Error("paper run not found");
+    }
+    await this.db
+      .insertInto("paper_portfolios")
+      .values({ run_id: runId, cash })
+      .onConflict((oc) => oc.column("run_id").doNothing())
       .execute();
   }
 
@@ -392,6 +425,59 @@ export class PaperLedgerRepo {
       .where("m.run_id", "=", runId)
       .where("r.owner_id", "=", ownerId)
       .executeTakeFirst();
+  }
+
+  /**
+   * Snapshot consistente do detalhe live: run, carteira, posições, métricas
+   * e checkpoint lidos em repeatable read. Leituras separadas poderiam
+   * misturar o caixa pré-fill com as posições pós-fill de um tick que
+   * commitou entre elas.
+   *
+   * @param {string} ownerId - Dono do run.
+   * @param {string} runId - UUID do run.
+   * @returns {Promise<PaperLiveSnapshot | undefined>} O snapshot, se for do dono.
+   */
+  async liveSnapshot(
+    ownerId: string,
+    runId: string,
+  ): Promise<PaperLiveSnapshot | undefined> {
+    return this.db
+      .transaction()
+      .setIsolationLevel("repeatable read")
+      .execute(async (tx) => {
+        const run = (await tx
+          .selectFrom("paper_runs")
+          .selectAll()
+          .where("id", "=", runId)
+          .where("owner_id", "=", ownerId)
+          .executeTakeFirst()) as PaperRunRow | undefined;
+        if (run === undefined) return undefined;
+        const [portfolio, holdings, metrics, checkpoint] = await Promise.all([
+          tx
+            .selectFrom("paper_portfolios")
+            .selectAll()
+            .where("run_id", "=", runId)
+            .executeTakeFirst(),
+          tx
+            .selectFrom("paper_holdings")
+            .selectAll()
+            .where("run_id", "=", runId)
+            .execute(),
+          tx
+            .selectFrom("paper_run_metrics")
+            .selectAll()
+            .where("run_id", "=", runId)
+            .executeTakeFirst(),
+          tx
+            .selectFrom("paper_checkpoints")
+            .selectAll()
+            .where("run_id", "=", runId)
+            .orderBy("seq", "desc")
+            .limit(1)
+            .executeTakeFirst(),
+        ]);
+        return { run, portfolio, holdings, metrics, checkpoint };
+      });
   }
 
   /**

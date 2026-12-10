@@ -60,6 +60,7 @@ interface Context {
   readonly paperStrategyId: string;
   readonly paperVersionId: string;
   readonly paperBacktestId: string;
+  readonly paperLiveId: string;
   readonly paperDeleteStrategyId: string;
 }
 
@@ -93,7 +94,10 @@ describe.skipIf(!DATABASE_URL)("route status matrix", () => {
 
     ctx.server = await buildServer(undefined, {
       rateLimit: { enabled: false },
-      paper: { marketData: fakePaperMarketData() },
+      // Sem poller do live: a matrix é contrato de status e as linhas
+      // pause/resume/stop não podem depender de tick assíncrono removendo o
+      // run de `running` entre elas. O runner tem suíte dedicada.
+      paper: { marketData: fakePaperMarketData(), live: { enabled: false } },
       market: {
         providers: [
           new MockMarketProvider({
@@ -232,6 +236,15 @@ describe.skipIf(!DATABASE_URL)("route status matrix", () => {
     });
     (ctx as { paperBacktestId: string }).paperBacktestId = (
       JSON.parse(paperBacktest.payload) as { id: string }
+    ).id;
+    const paperLive = await ctx.server.inject({
+      method: "POST",
+      url: "/paper/live-simulations",
+      payload: { strategyVersionId: paperVersionId },
+      headers: userAuth(ctx),
+    });
+    (ctx as { paperLiveId: string }).paperLiveId = (
+      JSON.parse(paperLive.payload) as { id: string }
     ).id;
     const paperDeletable = await ctx.server.inject({
       method: "POST",
@@ -936,6 +949,215 @@ describe.skipIf(!DATABASE_URL)("route status matrix", () => {
           missingResource: () => ({
             method: "GET",
             url: `/paper/backtests/${ctx.missingId}/fills`,
+            headers: userAuth(ctx),
+          }),
+        },
+      },
+      {
+        method: "POST",
+        route: "/paper/live-simulations",
+        expected: {
+          anonymous: 401,
+          user: 201,
+          invalidPayload: 422,
+          missingResource: 404,
+        },
+        request: {
+          anonymous: () => ({
+            method: "POST",
+            url: "/paper/live-simulations",
+            payload: { strategyVersionId: ctx.paperVersionId },
+          }),
+          user: () => ({
+            method: "POST",
+            url: "/paper/live-simulations",
+            payload: { strategyVersionId: ctx.paperVersionId },
+            headers: userAuth(ctx),
+          }),
+          invalidPayload: () => ({
+            method: "POST",
+            url: "/paper/live-simulations",
+            payload: { strategyVersionId: "nope" },
+            headers: userAuth(ctx),
+          }),
+          missingResource: () => ({
+            method: "POST",
+            url: "/paper/live-simulations",
+            payload: { strategyVersionId: ctx.missingId },
+            headers: userAuth(ctx),
+          }),
+        },
+      },
+      {
+        method: "GET",
+        route: "/paper/live-simulations",
+        expected: { anonymous: 401, user: 200, admin: 200 },
+        request: {
+          anonymous: () => ({ method: "GET", url: "/paper/live-simulations" }),
+          user: () => ({
+            method: "GET",
+            url: "/paper/live-simulations",
+            headers: userAuth(ctx),
+          }),
+          admin: () => ({
+            method: "GET",
+            url: "/paper/live-simulations",
+            headers: adminAuth(ctx),
+          }),
+        },
+      },
+      {
+        method: "GET",
+        route: "/paper/live-simulations/{id}",
+        expected: {
+          anonymous: 401,
+          user: 200,
+          admin: 404,
+          missingResource: 404,
+        },
+        request: {
+          anonymous: () => ({
+            method: "GET",
+            url: `/paper/live-simulations/${ctx.paperLiveId}`,
+          }),
+          user: () => ({
+            method: "GET",
+            url: `/paper/live-simulations/${ctx.paperLiveId}`,
+            headers: userAuth(ctx),
+          }),
+          admin: () => ({
+            method: "GET",
+            url: `/paper/live-simulations/${ctx.paperLiveId}`,
+            headers: adminAuth(ctx),
+          }),
+          missingResource: () => ({
+            method: "GET",
+            url: `/paper/live-simulations/${ctx.missingId}`,
+            headers: userAuth(ctx),
+          }),
+        },
+      },
+      {
+        method: "POST",
+        route: "/paper/live-simulations/{id}/pause",
+        expected: { anonymous: 401, user: 200, missingResource: 404 },
+        request: {
+          anonymous: () => ({
+            method: "POST",
+            url: `/paper/live-simulations/${ctx.paperLiveId}/pause`,
+          }),
+          user: () => ({
+            method: "POST",
+            url: `/paper/live-simulations/${ctx.paperLiveId}/pause`,
+            headers: userAuth(ctx),
+          }),
+          missingResource: () => ({
+            method: "POST",
+            url: `/paper/live-simulations/${ctx.missingId}/pause`,
+            headers: userAuth(ctx),
+          }),
+        },
+      },
+      {
+        method: "POST",
+        route: "/paper/live-simulations/{id}/resume",
+        expected: { anonymous: 401, user: 200, missingResource: 404 },
+        request: {
+          anonymous: () => ({
+            method: "POST",
+            url: `/paper/live-simulations/${ctx.paperLiveId}/resume`,
+          }),
+          user: () => ({
+            method: "POST",
+            url: `/paper/live-simulations/${ctx.paperLiveId}/resume`,
+            headers: userAuth(ctx),
+          }),
+          missingResource: () => ({
+            method: "POST",
+            url: `/paper/live-simulations/${ctx.missingId}/resume`,
+            headers: userAuth(ctx),
+          }),
+        },
+      },
+      {
+        method: "POST",
+        route: "/paper/live-simulations/{id}/stop",
+        expected: { anonymous: 401, user: 200, missingResource: 404 },
+        request: {
+          anonymous: () => ({
+            method: "POST",
+            url: `/paper/live-simulations/${ctx.paperLiveId}/stop`,
+          }),
+          user: () => ({
+            method: "POST",
+            url: `/paper/live-simulations/${ctx.paperLiveId}/stop`,
+            headers: userAuth(ctx),
+          }),
+          missingResource: () => ({
+            method: "POST",
+            url: `/paper/live-simulations/${ctx.missingId}/stop`,
+            headers: userAuth(ctx),
+          }),
+        },
+      },
+      {
+        method: "GET",
+        route: "/paper/live-simulations/{id}/orders",
+        expected: {
+          anonymous: 401,
+          user: 200,
+          invalidPayload: 400,
+          missingResource: 404,
+        },
+        request: {
+          anonymous: () => ({
+            method: "GET",
+            url: `/paper/live-simulations/${ctx.paperLiveId}/orders`,
+          }),
+          user: () => ({
+            method: "GET",
+            url: `/paper/live-simulations/${ctx.paperLiveId}/orders`,
+            headers: userAuth(ctx),
+          }),
+          invalidPayload: () => ({
+            method: "GET",
+            url: `/paper/live-simulations/${ctx.paperLiveId}/orders?cursor=garbage`,
+            headers: userAuth(ctx),
+          }),
+          missingResource: () => ({
+            method: "GET",
+            url: `/paper/live-simulations/${ctx.missingId}/orders`,
+            headers: userAuth(ctx),
+          }),
+        },
+      },
+      {
+        method: "GET",
+        route: "/paper/live-simulations/{id}/fills",
+        expected: {
+          anonymous: 401,
+          user: 200,
+          invalidPayload: 400,
+          missingResource: 404,
+        },
+        request: {
+          anonymous: () => ({
+            method: "GET",
+            url: `/paper/live-simulations/${ctx.paperLiveId}/fills`,
+          }),
+          user: () => ({
+            method: "GET",
+            url: `/paper/live-simulations/${ctx.paperLiveId}/fills`,
+            headers: userAuth(ctx),
+          }),
+          invalidPayload: () => ({
+            method: "GET",
+            url: `/paper/live-simulations/${ctx.paperLiveId}/fills?cursor=garbage`,
+            headers: userAuth(ctx),
+          }),
+          missingResource: () => ({
+            method: "GET",
+            url: `/paper/live-simulations/${ctx.missingId}/fills`,
             headers: userAuth(ctx),
           }),
         },

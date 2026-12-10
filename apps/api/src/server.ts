@@ -19,6 +19,7 @@ import { newsletterPlugin } from "./routes/newsletter.js";
 import { paperPlugin, type PaperRouteOptions } from "./routes/paper.js";
 import { scansPlugin } from "./routes/scans.js";
 import { ScanCanceller } from "./scans/cancellation.js";
+import type { PaperLiveRunner } from "./paper-trading/live.js";
 import type { ScanDaemon } from "./scans/daemon.js";
 import type { ScanSource } from "./scans/orchestrator.js";
 import { scanDaemonPlugin } from "./scans/plugin.js";
@@ -28,6 +29,8 @@ declare module "@hapi/hapi" {
     /** Compartilhado entre o daemon e (futuramente) a rota de cancelamento. */
     scanCanceller: ScanCanceller;
     scanDaemon?: ScanDaemon;
+    /** Runner live exposto para o ciclo de vida iniciado pelo plugin paper. */
+    paperLiveRunner?: PaperLiveRunner;
   }
 }
 
@@ -114,7 +117,19 @@ export async function buildServer(
     newsletterPlugin,
     newsPlugin,
   ]);
-  await server.register({ plugin: paperPlugin, options: options.paper ?? {} });
+  const paperOptions = options.paper ?? {};
+  await server.register({
+    plugin: paperPlugin,
+    options: {
+      ...paperOptions,
+      live: {
+        enabled: paperOptions.live?.enabled ?? resolved.PAPER_LIVE_ENABLED,
+        pollIntervalMs:
+          paperOptions.live?.pollIntervalMs ??
+          resolved.PAPER_LIVE_POLL_INTERVAL_MS,
+      },
+    },
+  });
   await server.register({
     plugin: marketPlugin,
     options: {

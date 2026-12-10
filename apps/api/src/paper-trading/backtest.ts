@@ -23,6 +23,11 @@ export interface PaperBacktestInput {
   readonly definition: PaperStrategyDefinition;
   readonly series: readonly PaperCandleSeries[];
   readonly config: PaperBacktestConfig;
+  /**
+   * Live (#219): candles anteriores só aquecem indicadores — nenhum sinal,
+   * ordem ou ponto de equity antes deste corte (ISO-8601).
+   */
+  readonly evaluateFrom?: string;
 }
 
 export type PaperFillSide = "buy" | "sell";
@@ -179,6 +184,13 @@ export function runPaperBacktest(
   input: PaperBacktestInput,
 ): PaperBacktestResult {
   const { assets, byAsset } = validateInput(input);
+  const evaluateFromMs =
+    input.evaluateFrom === undefined
+      ? undefined
+      : Date.parse(input.evaluateFrom);
+  if (evaluateFromMs !== undefined && !Number.isFinite(evaluateFromMs)) {
+    throw new Error("evaluateFrom must be a valid timestamp");
+  }
   const feeRate = input.config.feeBps / 10_000;
   const slippageRate = input.config.slippageBps / 10_000;
   const allocation = input.config.startingBalance / assets.length;
@@ -221,6 +233,13 @@ export function runPaperBacktest(
       if (candleIndex === undefined) continue;
       const candle = candles.get(asset)![candleIndex]!;
       lastClose.set(asset, candle.close);
+      // Warmup do live: candle anterior ao corte só alimenta indicador.
+      if (
+        evaluateFromMs !== undefined &&
+        Date.parse(timestamp) < evaluateFromMs
+      ) {
+        continue;
+      }
 
       const intent = pending.get(asset);
       if (intent !== undefined) {
@@ -306,7 +325,12 @@ export function runPaperBacktest(
         holdingsValue += position.quantity * (lastClose.get(asset) ?? 0);
       }
     }
-    equityCurve.push({ timestamp, cash, equity: cash + holdingsValue });
+    if (
+      evaluateFromMs === undefined ||
+      Date.parse(timestamp) >= evaluateFromMs
+    ) {
+      equityCurve.push({ timestamp, cash, equity: cash + holdingsValue });
+    }
   }
 
   const finalEquity =
