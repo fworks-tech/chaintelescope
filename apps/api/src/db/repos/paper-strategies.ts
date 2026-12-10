@@ -192,4 +192,20 @@ export class PaperStrategiesRepo {
       .orderBy("v.version_no", "asc")
       .execute();
   }
+
+  /**
+   * @param {string} ownerId - Dono da estratégia.
+   * @param {string} versionId - UUID da versão.
+   * @returns {Promise<PaperStrategyVersionRow | undefined>} A versão, se for
+   *   de uma estratégia do dono.
+   */
+  versionById(ownerId: string, versionId: string) {
+    return this.db
+      .selectFrom("paper_strategy_versions as v")
+      .selectAll("v")
+      .innerJoin("paper_strategies as s", "s.id", "v.strategy_id")
+      .where("v.id", "=", versionId)
+      .where("s.owner_id", "=", ownerId)
+      .executeTakeFirst();
+  }
 }

@@ -94,6 +94,8 @@ const DEFAULT_RULES: readonly RateLimitRule[] = [
   { prefix: "/scans", capacity: 30, refillPerSec: 30 / 60 },
   // Market routes são públicas e chamam provedores externos; 30/min por IP.
   { prefix: "/api", capacity: 30, refillPerSec: 30 / 60 },
+  // Backtest busca candles externos; submit e leitura juntos: 10/min.
+  { prefix: "/paper/backtests", capacity: 10, refillPerSec: 10 / 60 },
   // Login é a rota mais cara (Argon2id); 5/min por IP.
   { prefix: "/auth/login", capacity: 5, refillPerSec: 5 / 60 },
   { prefix: "/auth", capacity: 10, refillPerSec: 10 / 60 },

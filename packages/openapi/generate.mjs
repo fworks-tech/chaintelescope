@@ -95,6 +95,88 @@ const RESPONSES = {
   "GET /api/snapshot": {
     503: "Snapshot route blocked until #122",
   },
+  "POST /paper/strategies": {
+    201: "Strategy created",
+    400: "Malformed JSON",
+    401: "Missing or invalid token",
+    409: "Duplicate strategy name",
+    422: "Payload validation failed",
+    429: "Rate limited",
+  },
+  "GET /paper/strategies": {
+    200: "Own strategies",
+    401: "Missing or invalid token",
+    429: "Rate limited",
+  },
+  "GET /paper/strategies/{id}": {
+    200: "Strategy",
+    401: "Missing or invalid token",
+    404: "Strategy not found",
+    429: "Rate limited",
+  },
+  "PATCH /paper/strategies/{id}": {
+    200: "Updated strategy",
+    401: "Missing or invalid token",
+    404: "Strategy not found",
+    409: "Duplicate strategy name",
+    422: "Payload validation failed",
+    429: "Rate limited",
+  },
+  "DELETE /paper/strategies/{id}": {
+    204: "Strategy deleted",
+    401: "Missing or invalid token",
+    404: "Strategy not found",
+    429: "Rate limited",
+  },
+  "POST /paper/strategies/{id}/versions": {
+    201: "Version created",
+    400: "Malformed JSON",
+    401: "Missing or invalid token",
+    404: "Strategy not found",
+    422: "Definition validation failed",
+    429: "Rate limited",
+  },
+  "GET /paper/strategies/{id}/versions": {
+    200: "Strategy versions",
+    401: "Missing or invalid token",
+    404: "Strategy not found",
+    429: "Rate limited",
+  },
+  "POST /paper/backtests": {
+    201: "Backtest completed",
+    400: "Malformed JSON",
+    401: "Missing or invalid token",
+    404: "Strategy version not found",
+    422: "Payload validation failed",
+    429: "Rate limited",
+    503: "Market data unavailable",
+  },
+  "GET /paper/backtests": {
+    200: "Own backtests",
+    401: "Missing or invalid token",
+    422: "Payload validation failed",
+    429: "Rate limited",
+  },
+  "GET /paper/backtests/{id}": {
+    200: "Backtest with metrics and equity curve",
+    401: "Missing or invalid token",
+    404: "Backtest not found",
+    429: "Rate limited",
+  },
+  "GET /paper/backtests/{id}/orders": {
+    200: "Page of orders",
+    400: "Invalid cursor",
+    401: "Missing or invalid token",
+    404: "Backtest not found",
+    429: "Rate limited",
+  },
+  "GET /paper/backtests/{id}/fills": {
+    200: "Page of fills",
+    400: "Invalid cursor",
+    401: "Missing or invalid token",
+    404: "Backtest not found",
+    429: "Rate limited",
+  },
 };
 
 const ERROR_SCHEMA = {
@@ -161,8 +243,7 @@ function toJsonSchema(schema) {
     const schema = { type: "string" };
     if (limit("min") !== undefined) schema.minLength = limit("min");
     if (limit("max") !== undefined) schema.maxLength = limit("max");
-    const pattern = rules.find((rule) => rule.name === "pattern")?.args
-      ?.regex;
+    const pattern = rules.find((rule) => rule.name === "pattern")?.args?.regex;
     if (typeof pattern === "string")
       schema.pattern = pattern.replace(/^\//, "").replace(/\/$/, "");
     if (rules.some((rule) => rule.name === "email")) schema.format = "email";

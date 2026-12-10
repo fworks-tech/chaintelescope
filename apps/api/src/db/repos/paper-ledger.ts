@@ -393,4 +393,80 @@ export class PaperLedgerRepo {
       .where("r.owner_id", "=", ownerId)
       .executeTakeFirst();
   }
+
+  /**
+   * Página keyset de ordens por `(created_at, id)` crescente — mesma
+   * paginação dos scans, sem perder linhas com o mesmo instante.
+   *
+   * @param {string} ownerId - Dono do run.
+   * @param {string} runId - UUID do run.
+   * @param {number} limit - Máximo de linhas (o chamador pede `limit + 1`).
+   * @param {{ createdAt: string; id: string }} [cursor] - Cursor opaco decodificado.
+   */
+  ordersPage(
+    ownerId: string,
+    runId: string,
+    limit: number,
+    cursor?: { createdAt: string; id: string },
+  ) {
+    let query = this.db
+      .selectFrom("paper_orders as o")
+      .selectAll("o")
+      .innerJoin("paper_runs as r", "r.id", "o.run_id")
+      .where("o.run_id", "=", runId)
+      .where("r.owner_id", "=", ownerId);
+    if (cursor !== undefined) {
+      const at = new Date(cursor.createdAt);
+      query = query.where((eb) =>
+        eb.or([
+          eb("o.created_at", ">", at),
+          eb.and([eb("o.created_at", "=", at), eb("o.id", ">", cursor.id)]),
+        ]),
+      );
+    }
+    return query
+      .orderBy("o.created_at", "asc")
+      .orderBy("o.id", "asc")
+      .limit(limit)
+      .execute();
+  }
+
+  /**
+   * Página keyset de fills por `(filled_at, id)` crescente, com o lado da
+   * ordem. Mesma paginação de `ordersPage`.
+   *
+   * @param {string} ownerId - Dono do run.
+   * @param {string} runId - UUID do run.
+   * @param {number} limit - Máximo de linhas (o chamador pede `limit + 1`).
+   * @param {{ createdAt: string; id: string }} [cursor] - Cursor opaco decodificado.
+   */
+  fillsPage(
+    ownerId: string,
+    runId: string,
+    limit: number,
+    cursor?: { createdAt: string; id: string },
+  ) {
+    let query = this.db
+      .selectFrom("paper_fills as f")
+      .selectAll("f")
+      .select(sql<PaperOrderSide>`o.side`.as("side"))
+      .innerJoin("paper_orders as o", "o.id", "f.order_id")
+      .innerJoin("paper_runs as r", "r.id", "o.run_id")
+      .where("o.run_id", "=", runId)
+      .where("r.owner_id", "=", ownerId);
+    if (cursor !== undefined) {
+      const at = new Date(cursor.createdAt);
+      query = query.where((eb) =>
+        eb.or([
+          eb("f.filled_at", ">", at),
+          eb.and([eb("f.filled_at", "=", at), eb("f.id", ">", cursor.id)]),
+        ]),
+      );
+    }
+    return query
+      .orderBy("f.filled_at", "asc")
+      .orderBy("f.id", "asc")
+      .limit(limit)
+      .execute();
+  }
 }

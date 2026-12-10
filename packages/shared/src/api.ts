@@ -1,5 +1,102 @@
+import type { PaperCandleInterval, PaperUniverseSnapshot } from "./market.js";
+import type { PaperStrategyDefinition } from "./paper-strategy.js";
 import type { MarketProviderId, TimeWindow } from "./market.js";
 import type { ScanKind, ScanStatus } from "./validation.js";
+
+export type PaperRunStatusDto =
+  | "pending"
+  | "running"
+  | "paused"
+  | "completed"
+  | "stopped"
+  | "failed"
+  | "cancelled";
+
+export interface PaperStrategyDto {
+  readonly id: string;
+  readonly name: string;
+  readonly description: string;
+  readonly enabled: boolean;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface PaperStrategyVersionDto {
+  readonly id: string;
+  readonly strategyId: string;
+  readonly versionNo: number;
+  readonly definition: PaperStrategyDefinition;
+  readonly indicatorSetVersion: string;
+  readonly createdAt: string;
+}
+
+export interface PaperBacktestMetricsDto {
+  readonly netReturn: number;
+  readonly maxDrawdown: number;
+  readonly winRate: number;
+  readonly tradeCount: number;
+  readonly feesTotal: number;
+}
+
+export interface PaperEquityPointDto {
+  readonly timestamp: string;
+  readonly cash: number;
+  readonly equity: number;
+}
+
+export interface PaperBacktestDto {
+  readonly id: string;
+  readonly strategyVersionId: string;
+  readonly kind: "backtest";
+  readonly status: PaperRunStatusDto;
+  readonly interval: PaperCandleInterval;
+  readonly dateFrom: string;
+  readonly dateTo: string;
+  readonly startingBalance: number;
+  readonly feeBps: number;
+  readonly slippageBps: number;
+  readonly dataSource: string;
+  readonly universe: PaperUniverseSnapshot;
+  readonly failureReason: string | null;
+  readonly createdAt: string;
+  readonly startedAt: string | null;
+  readonly finishedAt: string | null;
+  readonly metrics: PaperBacktestMetricsDto | null;
+  readonly equityCurve: readonly PaperEquityPointDto[];
+  /** Gaps/stale da entrada, do checkpoint do run; vazio enquanto não roda. */
+  readonly gaps: readonly string[];
+  readonly staleAssets: readonly string[];
+}
+
+export interface PaperOrderDto {
+  readonly id: string;
+  readonly runId: string;
+  readonly side: "buy" | "sell";
+  readonly type: "market" | "limit";
+  readonly asset: string;
+  readonly quantity: number;
+  readonly limitPrice: number | null;
+  readonly status: string;
+  readonly decidedCandle: string | null;
+  readonly createdAt: string;
+}
+
+export interface PaperFillDto {
+  readonly id: string;
+  readonly orderId: string;
+  readonly side: "buy" | "sell";
+  readonly asset: string;
+  readonly quantity: number;
+  readonly price: number;
+  readonly fee: number;
+  readonly candleTs: string;
+  readonly filledAt: string;
+}
+
+export interface PaperLedgerPage<T> {
+  readonly items: readonly T[];
+  readonly nextCursor: string | null;
+}
 
 export interface ScanDto {
   readonly id: string;
