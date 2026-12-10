@@ -117,6 +117,15 @@ function canonicalAsset(symbol: string): string {
   return canonical;
 }
 
+/** Preço de execução no open, com slippage; open inválido não vira Infinity. */
+function executionPrice(open: number, rate: number): number {
+  const price = open * (1 + rate);
+  if (!Number.isFinite(price) || price <= 0) {
+    throw new Error("candle open must be positive");
+  }
+  return price;
+}
+
 function validateInput(input: PaperBacktestInput): {
   assets: string[];
   byAsset: Map<string, PaperCandleSeries>;
@@ -219,7 +228,7 @@ export function runPaperBacktest(
         const position = positions.get(asset);
         if (intent.side === "buy" && position === undefined) {
           const spend = Math.min(allocation, cash);
-          const price = candle.open * (1 + slippageRate);
+          const price = executionPrice(candle.open, slippageRate);
           const quantity = spend > 0 ? spend / (price * (1 + feeRate)) : 0;
           if (quantity > 0) {
             const notional = quantity * price;
@@ -250,7 +259,7 @@ export function runPaperBacktest(
             });
           }
         } else if (intent.side === "sell" && position !== undefined) {
-          const price = candle.open * (1 - slippageRate);
+          const price = executionPrice(candle.open, -slippageRate);
           const notional = position.quantity * price;
           const fee = notional * feeRate;
           const proceeds = notional - fee;

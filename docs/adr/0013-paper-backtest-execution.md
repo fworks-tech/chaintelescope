@@ -28,7 +28,9 @@ clock or randomness.
   for that asset. If the next candle is after a gap, it fills at the first
   candle that exists; no price is invented for the missing slots.
 - Market fills carry adverse slippage: buy at `open * (1 + slippage)`, sell at
-  `open * (1 - slippage)`, with `slippage = slippageBps / 10_000`.
+  `open * (1 - slippage)`, with `slippage = slippageBps / 10_000`. A
+  non-positive or non-finite execution price is rejected instead of producing
+  an infinite quantity.
 - A **limit** order fills on any candle whose range reaches the limit: a buy
   when `low <= limit`, a sell when `high >= limit`. It fills **at the limit
   price**, with no slippage and no partial fills, even if the open gapped

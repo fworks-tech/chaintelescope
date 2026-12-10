@@ -124,6 +124,9 @@ describe("paper backtest", () => {
         input(definition, candles.slice(0, k + 1)),
       );
       expect(prefix.equityCurve).toEqual(full.equityCurve.slice(0, k + 1));
+      expect(prefix.fills).toEqual(
+        full.fills.filter((fill) => fill.candleTs <= ts(k)),
+      );
     }
   });
 
@@ -212,6 +215,39 @@ describe("paper backtest", () => {
     expect(JSON.parse(JSON.stringify(first))).toEqual(
       JSON.parse(JSON.stringify(second)),
     );
+  });
+
+  it("counts wins and losses into the win rate", () => {
+    const candles = [
+      candle(0, 10, 10),
+      candle(1, 10, 10),
+      candle(2, 5, 5),
+      candle(3, 5, 5),
+      candle(4, 20, 20),
+      candle(5, 20, 20),
+      candle(6, 5, 5),
+      candle(7, 5, 5),
+      candle(8, 20, 20),
+      candle(9, 2, 20),
+      candle(10, 5, 5),
+      candle(11, 5, 5),
+    ];
+    const result = runPaperBacktest(
+      input(strategy(group("lt", 15), group("gt", 15)), candles),
+    );
+    expect(result.metrics.tradeCount).toBe(2);
+    expect(result.metrics.winRate).toBe(0.5);
+  });
+
+  it("rejects a degenerate execution price", () => {
+    expect(() =>
+      runPaperBacktest(
+        input(strategy(group("gt", 15), group("lt", 15)), [
+          candle(0, 10, 20),
+          candle(1, 0, 10),
+        ]),
+      ),
+    ).toThrow(/candle open/);
   });
 
   it("canonicalises asset pins to the producer's uppercase symbols", () => {
