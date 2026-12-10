@@ -1,5 +1,6 @@
 import email.utils
 import hashlib
+import json
 import time
 import xml.etree.ElementTree as ET
 from datetime import UTC, datetime
@@ -11,7 +12,7 @@ from dotenv import load_dotenv
 from loguru import logger
 from src.data.mock_market import news_snapshot
 from src.data.news.models import FeedItem
-from src.data.news.sources import poll_interval_minutes, rss_feed_urls
+from src.data.news.sources import feed_adapter, poll_interval_minutes, rss_feed_urls
 
 ATOM_NS = "http://www.w3.org/2005/Atom"
 
@@ -113,11 +114,41 @@ def _parse_rss_entry(entry: ET.Element, source: str) -> FeedItem | None:
     )
 
 
+def _parse_federal_register(content: bytes, source: str) -> list[FeedItem]:
+    """Federal Register JSON (`documents.json`): results carry html_url/date/type."""
+    payload = json.loads(content)
+    results = payload.get("results") if isinstance(payload, dict) else None
+    if not isinstance(results, list):
+        return []
+    items: list[FeedItem] = []
+    for doc in results[:20]:
+        if not isinstance(doc, dict):
+            continue
+        title = (doc.get("title") or "").strip()
+        if not title:
+            continue
+        link = (doc.get("html_url") or "").strip()
+        doc_type = (doc.get("type") or "").strip()
+        items.append(
+            FeedItem(
+                id=_item_id(source, title, link or title),
+                source=source,
+                published_at=_parse_date(doc.get("publication_date") or "", is_atom=True),
+                title=title,
+                url=link or source,
+                tags=[doc_type] if doc_type else [],
+            )
+        )
+    return items
+
+
 def _parse_feed(url: str) -> list[FeedItem]:
     resp = httpx.get(url, timeout=10, follow_redirects=True)
     resp.raise_for_status()
     if len(resp.content) > MAX_FEED_BYTES:
         raise ValueError(f"feed exceeds {MAX_FEED_BYTES} bytes: {url}")
+    if feed_adapter(url) == "federal-register":
+        return _parse_federal_register(resp.content, url)
     # defusedxml: feeds are untrusted XML, entity expansion is a DoS vector.
     root = safe_fromstring(resp.content)
 

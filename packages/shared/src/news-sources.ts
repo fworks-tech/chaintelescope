@@ -53,7 +53,7 @@ export const NEWS_SOURCES: readonly NewsSourceDefinition[] = [
       "https://www.federalregister.gov/api/v1/documents.json?conditions%5Bterm%5D=cryptocurrency&order=newest&per_page=20",
     adapter: "federal-register",
     language: "en-US",
-    enabled: false,
+    enabled: true,
     automationRights: "approved",
     metadataRights: "approved",
     imageRights: "placeholder",

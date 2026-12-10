@@ -70,33 +70,41 @@ export class NewsRepo {
   /**
    * Últimas notícias filtradas por watchlist, mais recentes primeiro.
    * Tabela vazia (job ainda não rodou) retorna `[]` — estado válido, não 404.
+   * Sem match para a watchlist, volta as últimas de tudo: espelha o fallback
+   * `filtered or items` do `_filter_by_watchlist` Python (a fonte SEC aprovada
+   * quase nunca cita um símbolo no título, então o default BTC esvaziaria a tela).
    */
   async list(filter: NewsFilter, now: Date = new Date()) {
     const approvedSources = approvedNewsSourceFeedUrls(now);
     if (approvedSources.length === 0) return [];
 
-    let query = this.db
-      .selectFrom("news_items")
-      .select(["id", "source", "tags", "title", "url", "published_at"])
-      .where("source", "in", approvedSources)
-      .orderBy("published_at", "desc")
-      .limit(filter.limit);
+    const select = (assets: readonly string[]) => {
+      let query = this.db
+        .selectFrom("news_items")
+        .select(["id", "source", "tags", "title", "url", "published_at"])
+        .where("source", "in", approvedSources)
+        .orderBy("published_at", "desc")
+        .limit(filter.limit);
 
-    if (filter.assets.length > 0) {
-      // Tags são gravadas minúsculas (writer Python + ingest); o título
-      // casa via ILIKE. Uma variante basta — sem fan-out 4n por ativo.
-      // O array vai em ARRAY[...] explícito: parâmetro JS puro chegava ao
-      // Postgres sem tipo inferível (22P02).
-      query = query.where((eb) =>
-        eb.or(
-          filter.assets.flatMap((asset) => [
-            eb("title", "ilike", `%${escapeLike(asset)}%`),
-            eb("tags", "@>", sql<string[]>`ARRAY[${normalizeTag(asset)}]`),
-          ]),
-        ),
-      );
-    }
+      if (assets.length > 0) {
+        // Tags são gravadas minúsculas (writer Python + ingest); o título
+        // casa via ILIKE. Uma variante basta — sem fan-out 4n por ativo.
+        // O array vai em ARRAY[...] explícito: parâmetro JS puro chegava ao
+        // Postgres sem tipo inferível (22P02).
+        query = query.where((eb) =>
+          eb.or(
+            assets.flatMap((asset) => [
+              eb("title", "ilike", `%${escapeLike(asset)}%`),
+              eb("tags", "@>", sql<string[]>`ARRAY[${normalizeTag(asset)}]`),
+            ]),
+          ),
+        );
+      }
+      return query;
+    };
 
-    return query.execute();
+    const rows = await select(filter.assets).execute();
+    if (rows.length > 0 || filter.assets.length === 0) return rows;
+    return select([]).execute();
   }
 }

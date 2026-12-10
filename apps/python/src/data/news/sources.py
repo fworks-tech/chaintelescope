@@ -32,11 +32,19 @@ def approved_automation_sources(today: date | None = None) -> tuple[dict, ...]:
 
 
 def rss_feed_urls(today: date | None = None) -> tuple[str, ...]:
-    """Feed URLs supported by the current XML parser; never env-overridable."""
+    """Feed URLs the ingester can parse (RSS/Atom XML, Federal Register JSON)."""
     return tuple(
         source["feedUrl"]
         for source in approved_automation_sources(today)
-        if source["adapter"] in {"rss", "atom"}
+        if source["adapter"] in {"rss", "atom", "federal-register"}
+    )
+
+
+def feed_adapter(feed_url: str) -> str | None:
+    """Registry adapter for a feed URL, or None for unregistered URLs."""
+    return next(
+        (source["adapter"] for source in NEWS_SOURCES if source["feedUrl"] == feed_url),
+        None,
     )
 
 
