@@ -1,7 +1,9 @@
+import * as acm from "aws-cdk-lib/aws-certificatemanager";
 import * as ec2 from "aws-cdk-lib/aws-ec2";
 import * as ecr from "aws-cdk-lib/aws-ecr";
 import * as ecs from "aws-cdk-lib/aws-ecs";
 import * as ecsPatterns from "aws-cdk-lib/aws-ecs-patterns";
+import * as elbv2 from "aws-cdk-lib/aws-elasticloadbalancingv2";
 import * as secretsmanager from "aws-cdk-lib/aws-secretsmanager";
 import type { Stack } from "aws-cdk-lib";
 import { DB_NAME } from "./data.js";
@@ -11,6 +13,8 @@ import type { NetworkOutput } from "./network.js";
 export interface ApiProps {
   /** Public origin of the Vercel web app, echoed by CORS. No default wildcard. */
   readonly webOrigin: string;
+  /** Optional ACM cert ARN; when set the ALB serves HTTPS and redirects HTTP. */
+  readonly certificateArn?: string;
 }
 
 export interface ApiOutput {
@@ -55,6 +59,15 @@ export function buildApi(
     vpc: network.vpc,
   });
 
+  const certificate =
+    props.certificateArn === undefined
+      ? undefined
+      : acm.Certificate.fromCertificateArn(
+          stack,
+          "ApiCert",
+          props.certificateArn,
+        );
+
   const service = new ecsPatterns.ApplicationLoadBalancedFargateService(
     stack,
     "Api",
@@ -69,6 +82,13 @@ export function buildApi(
       circuitBreaker: { rollback: true },
       assignPublicIp: true,
       taskSubnets: { subnetType: ec2.SubnetType.PUBLIC },
+      ...(certificate === undefined
+        ? {}
+        : {
+            certificate,
+            protocol: elbv2.ApplicationProtocol.HTTPS,
+            redirectHTTP: true,
+          }),
       taskImageOptions: {
         image: ecs.ContainerImage.fromEcrRepository(repo, "latest"),
         containerPort: 3000,
