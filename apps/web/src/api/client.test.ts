@@ -1,18 +1,35 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   cancelScan,
+  createPaperLive,
+  createPaperStrategy,
+  createPaperVersion,
+  deletePaperStrategy,
+  getPaperFills,
+  getPaperOrders,
   getMe,
   getNews,
+  getPaperBacktest,
+  getPaperLive,
   getScan,
   getSnapshot,
   HttpApiError,
+  listPaperBacktests,
+  listPaperLive,
+  listPaperStrategies,
+  listPaperVersions,
   listScans,
   login,
   logout,
+  pausePaperLive,
   refreshSession,
   register,
+  resumePaperLive,
+  stopPaperLive,
+  submitPaperBacktest,
   subscribeNewsletter,
   toApiError,
+  updatePaperStrategy,
   uploadScan,
 } from "./client.js";
 
@@ -407,5 +424,176 @@ describe("scan upload", () => {
     await expect(request).rejects.toMatchObject({ name: "AbortError" });
     expect(seen).toEqual([0.5]);
     expect(MockXhr.last?.aborted).toBe(true);
+  });
+});
+
+describe("paper client", () => {
+  const jsonResponse = (body: unknown, status = 200) =>
+    new Response(JSON.stringify(body), {
+      status,
+      headers: { "Content-Type": "application/json" },
+    });
+
+  it("parses 422 field details into the error and api-error value", async () => {
+    vi.stubEnv("VITE_NODE_API_BASE_URL", "https://node.test");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        jsonResponse(
+          {
+            error: {
+              code: "semantic_validation",
+              message: "Strategy definition validation failed",
+              requestId: "req-9",
+            },
+            details: [
+              { path: "assets", type: "unsupported_asset" },
+              { path: 3, type: "ignored" },
+              "garbage",
+            ],
+          },
+          422,
+        ),
+      ),
+    );
+
+    const err = await createPaperVersion("tok", "s1", {} as never).catch(
+      (e: unknown) => e,
+    );
+    expect(err).toMatchObject({
+      status: 422,
+      code: "semantic_validation",
+      details: [{ path: "assets", type: "unsupported_asset" }],
+    });
+    expect(toApiError(err)).toMatchObject({
+      code: "semantic_validation",
+      details: [{ path: "assets", type: "unsupported_asset" }],
+    });
+  });
+
+  it("creates and lists strategies with the bearer token", async () => {
+    vi.stubEnv("VITE_NODE_API_BASE_URL", "https://node.test");
+    const created = { id: "s1", name: "Trend" };
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse(created, 201))
+      .mockResolvedValueOnce(jsonResponse({ items: [created] }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(
+      createPaperStrategy("tok", { name: "Trend", description: "d" }),
+    ).resolves.toEqual(created);
+    await expect(listPaperStrategies("tok")).resolves.toEqual({
+      items: [created],
+    });
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("https://node.test/paper/strategies");
+    expect(init.method).toBe("POST");
+    expect((init.headers as Record<string, string>)["Authorization"]).toBe(
+      "Bearer tok",
+    );
+    expect(JSON.parse(String(init.body))).toEqual({
+      name: "Trend",
+      description: "d",
+    });
+  });
+
+  it("updates, deletes and pages versions", async () => {
+    vi.stubEnv("VITE_NODE_API_BASE_URL", "https://node.test");
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse({ id: "s1", enabled: false }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(jsonResponse({ items: [], nextCursor: null }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(
+      updatePaperStrategy("tok", "s1", { enabled: false }),
+    ).resolves.toEqual({ id: "s1", enabled: false });
+    await expect(deletePaperStrategy("tok", "s1")).resolves.toBeUndefined();
+    await expect(
+      listPaperVersions("tok", "s1", { limit: 100 }),
+    ).resolves.toEqual({ items: [], nextCursor: null });
+    const calls = fetchMock.mock.calls as [string, RequestInit][];
+    expect(calls[0]?.[1].method).toBe("PATCH");
+    expect(calls[1]?.[0]).toBe("https://node.test/paper/strategies/s1");
+    expect(calls[2]?.[0]).toBe(
+      "https://node.test/paper/strategies/s1/versions?limit=100",
+    );
+  });
+
+  it("submits and reads backtests with ledger pages", async () => {
+    vi.stubEnv("VITE_NODE_API_BASE_URL", "https://node.test");
+    const bt = { id: "b1", kind: "backtest" };
+    const page = { items: [], nextCursor: null };
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse(bt, 201))
+      .mockResolvedValueOnce(jsonResponse({ items: [bt] }))
+      .mockResolvedValueOnce(jsonResponse(bt))
+      .mockResolvedValueOnce(jsonResponse(page))
+      .mockResolvedValueOnce(jsonResponse(page));
+    vi.stubGlobal("fetch", fetchMock);
+    const payload = {
+      strategyVersionId: "v1",
+      dateFrom: "2026-01-01T00:00:00.000Z",
+      dateTo: "2026-01-02T00:00:00.000Z",
+      startingBalance: 1000,
+      feeBps: 40,
+      slippageBps: 10,
+    };
+
+    await expect(submitPaperBacktest("tok", payload)).resolves.toEqual(bt);
+    await expect(listPaperBacktests("tok", { limit: 5 })).resolves.toEqual({
+      items: [bt],
+    });
+    await expect(getPaperBacktest("tok", "b1")).resolves.toEqual(bt);
+    await expect(
+      getPaperOrders("tok", "backtests", "b1", { cursor: "c1" }),
+    ).resolves.toEqual(page);
+    await expect(
+      getPaperFills("tok", "live-simulations", "l1"),
+    ).resolves.toEqual(page);
+    const calls = fetchMock.mock.calls as [string, RequestInit][];
+    expect(calls[1]?.[0]).toBe("https://node.test/paper/backtests?limit=5");
+    expect(calls[3]?.[0]).toBe(
+      "https://node.test/paper/backtests/b1/orders?limit=50&cursor=c1",
+    );
+    expect(calls[4]?.[0]).toBe(
+      "https://node.test/paper/live-simulations/l1/fills?limit=50",
+    );
+  });
+
+  it("creates live simulations and drives the lifecycle", async () => {
+    vi.stubEnv("VITE_NODE_API_BASE_URL", "https://node.test");
+    const live = { id: "l1", kind: "live", status: "running" };
+    const fetchMock = vi.fn().mockImplementation(() => jsonResponse(live));
+    vi.stubGlobal("fetch", fetchMock);
+    const payload = {
+      strategyVersionId: "v1",
+      startingBalance: 1000,
+      feeBps: 40,
+      slippageBps: 10,
+    };
+
+    await expect(createPaperLive("tok", payload)).resolves.toEqual(live);
+    await expect(getPaperLive("tok", "l1")).resolves.toEqual(live);
+    await expect(listPaperLive("tok", { status: "running" })).resolves.toEqual(
+      live,
+    );
+    await expect(pausePaperLive("tok", "l1")).resolves.toEqual(live);
+    await expect(resumePaperLive("tok", "l1")).resolves.toEqual(live);
+    await expect(stopPaperLive("tok", "l1")).resolves.toEqual(live);
+    const calls = fetchMock.mock.calls as [string, RequestInit][];
+    expect(calls[0]?.[0]).toBe("https://node.test/paper/live-simulations");
+    expect(calls[2]?.[0]).toBe(
+      "https://node.test/paper/live-simulations?limit=50&status=running",
+    );
+    expect(calls[3]?.[0]).toBe(
+      "https://node.test/paper/live-simulations/l1/pause",
+    );
+    expect(calls[5]?.[0]).toBe(
+      "https://node.test/paper/live-simulations/l1/stop",
+    );
   });
 });

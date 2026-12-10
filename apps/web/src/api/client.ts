@@ -1,12 +1,28 @@
 import type {
   AuthSessionResponse,
   AuthUser,
+  CreatePaperBacktestPayload,
+  CreatePaperLivePayload,
+  CreatePaperStrategyPayload,
+  CreatePaperStrategyVersionPayload,
   DashboardSnapshot,
+  ListPaperBacktestsQuery,
+  ListPaperLedgerQuery,
+  ListPaperLiveQuery,
   NewsletterSubscription,
   NewsletterSubscriptionPayload,
   NewsItem,
+  PaperBacktestDto,
+  PaperFillDto,
+  PaperLedgerPage,
+  PaperLiveDto,
+  PaperOrderDto,
+  PaperStrategyDefinition,
+  PaperStrategyDto,
+  PaperStrategyVersionDto,
   ScanDto,
   ScanListResponse,
+  UpdatePaperStrategyPayload,
 } from "@chaintelescope/shared";
 import type {
   LoginPayload,
@@ -30,30 +46,50 @@ const BASE_URL =
  */
 const REQUEST_TIMEOUT_MS = 15_000;
 
+/** One field-level validation failure from the server error envelope. */
+export interface ApiErrorDetail {
+  readonly path: string;
+  readonly type: string;
+}
+
 export interface ApiError {
   readonly code: string;
   readonly message: string;
   readonly status?: number;
   readonly requestId?: string;
+  /** 422 field errors (`{path,type}`); the builder renders these verbatim. */
+  readonly details?: ApiErrorDetail[];
 }
 
 export class HttpApiError extends Error implements ApiError {
   readonly status: number;
   readonly code: string;
   readonly requestId?: string;
+  readonly details?: ApiErrorDetail[];
 
   constructor(
     status: number,
     message: string,
     code = "http_error",
     requestId?: string,
+    details?: ApiErrorDetail[],
   ) {
     super(message);
     this.name = "HttpApiError";
     this.status = status;
     this.code = code;
     this.requestId = requestId;
+    this.details = details;
   }
+}
+
+function readDetails(body: unknown): ApiErrorDetail[] | undefined {
+  if (!isRecord(body) || !Array.isArray(body.details)) return undefined;
+  const details = body.details.filter(
+    (d): d is ApiErrorDetail =>
+      isRecord(d) && typeof d.path === "string" && typeof d.type === "string",
+  );
+  return details.length > 0 ? details : undefined;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -74,7 +110,7 @@ function errorFromEnvelope(
     if (typeof body.error.requestId === "string")
       requestId = body.error.requestId;
   }
-  return new HttpApiError(status, message, code, requestId);
+  return new HttpApiError(status, message, code, requestId, readDetails(body));
 }
 
 async function readHttpError(res: Response): Promise<HttpApiError> {
@@ -203,6 +239,7 @@ export function toApiError(err: unknown): ApiError {
       message: err.message,
       status: err.status,
       ...(err.requestId === undefined ? {} : { requestId: err.requestId }),
+      ...(err.details === undefined ? {} : { details: err.details }),
     };
   }
   if (isTimeout(err)) {
@@ -435,4 +472,207 @@ export function subscribeNewsletter(
     body: payload,
     signal,
   });
+}
+
+/** --- Paper-trading (Node `/paper/*`, bearer token required) ------------- */
+
+export type PaperLedgerKind = "backtests" | "live-simulations";
+
+function ledgerParams(args: Partial<ListPaperLedgerQuery>): URLSearchParams {
+  const params = new URLSearchParams({ limit: String(args.limit ?? 50) });
+  if (args.cursor !== undefined) params.set("cursor", args.cursor);
+  return params;
+}
+
+export function listPaperStrategies(
+  token: string,
+  signal?: AbortSignal,
+): Promise<{ items: PaperStrategyDto[] }> {
+  return nodeJson("/paper/strategies", { token, signal });
+}
+
+export function createPaperStrategy(
+  token: string,
+  payload: CreatePaperStrategyPayload,
+  signal?: AbortSignal,
+): Promise<PaperStrategyDto> {
+  return nodeJson("/paper/strategies", {
+    method: "POST",
+    body: payload,
+    token,
+    signal,
+  });
+}
+
+export function updatePaperStrategy(
+  token: string,
+  id: string,
+  payload: UpdatePaperStrategyPayload,
+  signal?: AbortSignal,
+): Promise<PaperStrategyDto> {
+  return nodeJson(`/paper/strategies/${id}`, {
+    method: "PATCH",
+    body: payload,
+    token,
+    signal,
+  });
+}
+
+export function deletePaperStrategy(
+  token: string,
+  id: string,
+  signal?: AbortSignal,
+): Promise<void> {
+  return nodeJson(`/paper/strategies/${id}`, {
+    method: "DELETE",
+    token,
+    signal,
+    expectEmpty: true,
+  });
+}
+
+export function listPaperVersions(
+  token: string,
+  strategyId: string,
+  args: Partial<ListPaperLedgerQuery> = {},
+  signal?: AbortSignal,
+): Promise<PaperLedgerPage<PaperStrategyVersionDto>> {
+  return nodeJson(
+    `/paper/strategies/${strategyId}/versions?${ledgerParams(args).toString()}`,
+    { token, signal },
+  );
+}
+
+export function createPaperVersion(
+  token: string,
+  strategyId: string,
+  definition: PaperStrategyDefinition,
+  signal?: AbortSignal,
+): Promise<PaperStrategyVersionDto> {
+  return nodeJson(`/paper/strategies/${strategyId}/versions`, {
+    method: "POST",
+    body: { definition } as unknown as CreatePaperStrategyVersionPayload,
+    token,
+    signal,
+  });
+}
+
+export function submitPaperBacktest(
+  token: string,
+  payload: CreatePaperBacktestPayload,
+  signal?: AbortSignal,
+): Promise<PaperBacktestDto> {
+  return nodeJson("/paper/backtests", {
+    method: "POST",
+    body: payload,
+    token,
+    signal,
+  });
+}
+
+export function listPaperBacktests(
+  token: string,
+  args: Partial<ListPaperBacktestsQuery> = {},
+  signal?: AbortSignal,
+): Promise<{ items: PaperBacktestDto[] }> {
+  const params = new URLSearchParams({ limit: String(args.limit ?? 50) });
+  if (args.status !== undefined) params.set("status", args.status);
+  return nodeJson(`/paper/backtests?${params.toString()}`, { token, signal });
+}
+
+export function getPaperBacktest(
+  token: string,
+  id: string,
+  signal?: AbortSignal,
+): Promise<PaperBacktestDto> {
+  return nodeJson(`/paper/backtests/${id}`, { token, signal });
+}
+
+export function createPaperLive(
+  token: string,
+  payload: CreatePaperLivePayload,
+  signal?: AbortSignal,
+): Promise<PaperLiveDto> {
+  return nodeJson("/paper/live-simulations", {
+    method: "POST",
+    body: payload,
+    token,
+    signal,
+  });
+}
+
+export function listPaperLive(
+  token: string,
+  args: Partial<ListPaperLiveQuery> = {},
+  signal?: AbortSignal,
+): Promise<{ items: PaperLiveDto[] }> {
+  const params = new URLSearchParams({ limit: String(args.limit ?? 50) });
+  if (args.status !== undefined) params.set("status", args.status);
+  return nodeJson(`/paper/live-simulations?${params.toString()}`, {
+    token,
+    signal,
+  });
+}
+
+export function getPaperLive(
+  token: string,
+  id: string,
+  signal?: AbortSignal,
+): Promise<PaperLiveDto> {
+  return nodeJson(`/paper/live-simulations/${id}`, { token, signal });
+}
+
+function liveAction(
+  token: string,
+  id: string,
+  action: "pause" | "resume" | "stop",
+  signal?: AbortSignal,
+): Promise<PaperLiveDto> {
+  return nodeJson(`/paper/live-simulations/${id}/${action}`, {
+    method: "POST",
+    token,
+    signal,
+  });
+}
+
+export const pausePaperLive = (
+  token: string,
+  id: string,
+  signal?: AbortSignal,
+) => liveAction(token, id, "pause", signal);
+export const resumePaperLive = (
+  token: string,
+  id: string,
+  signal?: AbortSignal,
+) => liveAction(token, id, "resume", signal);
+export const stopPaperLive = (
+  token: string,
+  id: string,
+  signal?: AbortSignal,
+) => liveAction(token, id, "stop", signal);
+
+export function getPaperOrders(
+  token: string,
+  kind: PaperLedgerKind,
+  runId: string,
+  args: Partial<ListPaperLedgerQuery> = {},
+  signal?: AbortSignal,
+): Promise<PaperLedgerPage<PaperOrderDto>> {
+  return nodeJson(
+    `/paper/${kind}/${runId}/orders?${ledgerParams(args).toString()}`,
+    { token, signal },
+  );
+}
+
+export function getPaperFills(
+  token: string,
+  kind: PaperLedgerKind,
+  runId: string,
+  args: Partial<ListPaperLedgerQuery> = {},
+  signal?: AbortSignal,
+): Promise<PaperLedgerPage<PaperFillDto>> {
+  return nodeJson(
+    `/paper/${kind}/${runId}/fills?${ledgerParams(args).toString()}`,
+    { token, signal },
+  );
 }

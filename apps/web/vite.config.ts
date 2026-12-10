@@ -23,6 +23,10 @@ export default defineConfig({
         target: "http://localhost:3000",
         changeOrigin: true,
       },
+      "/paper": {
+        target: "http://localhost:3000",
+        changeOrigin: true,
+      },
     },
   },
 });

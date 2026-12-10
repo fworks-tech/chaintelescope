@@ -1,11 +1,21 @@
 import type { JSX } from "react";
-import { AppBar, Box, Container, Toolbar, Typography } from "@mui/material";
-import { NavLink, Outlet } from "react-router-dom";
+import {
+  AppBar,
+  Box,
+  Button,
+  Container,
+  Toolbar,
+  Typography,
+} from "@mui/material";
+import { Link, NavLink, Outlet } from "react-router-dom";
+import { logoutUser, selectAuthUser } from "../store/auth/authSlice.js";
+import { useAppDispatch, useAppSelector } from "../store/hooks.ts";
 import BrandMark from "./BrandMark.tsx";
 
 const links = [
   { to: "/", label: "Dashboard" },
   { to: "/news", label: "News" },
+  { to: "/paper", label: "Paper trading" },
   { to: "/alerts", label: "Alerts" },
   { to: "/risk", label: "Risk" },
   { to: "/newsletter", label: "Newsletter" },
@@ -48,6 +58,7 @@ export default function Layout(): JSX.Element {
           >
             <BrandLink />
             <PrimaryNav />
+            <AuthArea />
           </Toolbar>
         </Container>
       </AppBar>
@@ -154,6 +165,50 @@ function PrimaryNav(): JSX.Element {
           {link.label}
         </Box>
       ))}
+    </Box>
+  );
+}
+
+/** Sign-in affordance: email + logout when a session exists, else a link. */
+function AuthArea(): JSX.Element {
+  const dispatch = useAppDispatch();
+  const user = useAppSelector(selectAuthUser);
+  if (user === null) {
+    return (
+      <Button
+        component={Link}
+        to="/login"
+        variant="outlined"
+        size="small"
+        sx={{ ml: { xs: 0, md: 1 }, order: { xs: 4, md: 3 } }}
+      >
+        Sign in
+      </Button>
+    );
+  }
+  return (
+    <Box
+      sx={{
+        display: "flex",
+        alignItems: "center",
+        gap: 1,
+        ml: { xs: 0, md: 1 },
+        order: { xs: 4, md: 3 },
+      }}
+    >
+      <Typography
+        variant="body2"
+        sx={{ color: "text.secondary", display: { xs: "none", sm: "block" } }}
+      >
+        {user.email}
+      </Typography>
+      <Button
+        variant="outlined"
+        size="small"
+        onClick={() => void dispatch(logoutUser())}
+      >
+        Log out
+      </Button>
     </Box>
   );
 }
