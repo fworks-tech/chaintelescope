@@ -266,6 +266,10 @@ interface PaperFullState {
   activeMutations: string[];
   /** Latest fetchLive requestId per run; lifecycle writes invalidate older reads. */
   liveReads: Record<string, string>;
+  /** Run whose read currently owns the shared "live" op slot (or "__list__"). */
+  liveOpRunId: string | null;
+  /** Latest mutation requestId per entity (`strategy:<id>` / `live:<id>`). */
+  mutationByEntity: Record<string, string>;
   /** Owner the cache was built for; a different sign-in resets it. */
   sessionUserId: string | null;
   versionsByStrategy: Record<string, PaperStrategyVersionDto[]>;
@@ -290,6 +294,8 @@ function freshState(sessionUserId: string | null = null): PaperFullState {
     },
     activeMutations: [],
     liveReads: {},
+    liveOpRunId: null,
+    mutationByEntity: {},
     sessionUserId,
     versionsByStrategy: {},
     ordersByRun: {},
@@ -312,6 +318,8 @@ function resetPaperState(
   state.activeOps = fresh.activeOps;
   state.activeMutations = fresh.activeMutations;
   state.liveReads = fresh.liveReads;
+  state.liveOpRunId = fresh.liveOpRunId;
+  state.mutationByEntity = fresh.mutationByEntity;
   state.sessionUserId = fresh.sessionUserId;
   state.versionsByStrategy =
     fresh.versionsByStrategy as unknown as typeof state.versionsByStrategy;
@@ -433,9 +441,13 @@ const paperSlice = createSlice({
       .addCase(fetchLive.pending, (state, action) => {
         startOp(state, "live", action.meta.requestId);
         state.liveReads[action.meta.arg] = action.meta.requestId;
+        state.liveOpRunId = action.meta.arg;
       })
       .addCase(fetchLive.rejected, onRejected("live"))
-      .addCase(fetchLiveList.pending, onPending("live"))
+      .addCase(fetchLiveList.pending, (state, action) => {
+        startOp(state, "live", action.meta.requestId);
+        state.liveOpRunId = "__list__";
+      })
       .addCase(fetchLiveList.rejected, onRejected("live"))
       .addCase(fetchOrders.pending, onPending("orders"))
       .addCase(fetchOrders.rejected, onRejected("orders"))
@@ -452,9 +464,11 @@ const paperSlice = createSlice({
           action.payload,
         ),
       )
-      .addCase(updateStrategy.pending, (state, action) =>
-        startMutation(state, action.meta.requestId),
-      )
+      .addCase(updateStrategy.pending, (state, action) => {
+        startMutation(state, action.meta.requestId);
+        state.mutationByEntity[`strategy:${action.meta.arg.id}`] =
+          action.meta.requestId;
+      })
       .addCase(updateStrategy.rejected, (state, action) =>
         failMutation(
           state,
@@ -463,9 +477,11 @@ const paperSlice = createSlice({
           action.payload,
         ),
       )
-      .addCase(deleteStrategy.pending, (state, action) =>
-        startMutation(state, action.meta.requestId),
-      )
+      .addCase(deleteStrategy.pending, (state, action) => {
+        startMutation(state, action.meta.requestId);
+        state.mutationByEntity[`strategy:${action.meta.arg}`] =
+          action.meta.requestId;
+      })
       .addCase(deleteStrategy.rejected, (state, action) =>
         failMutation(
           state,
@@ -474,9 +490,11 @@ const paperSlice = createSlice({
           action.payload,
         ),
       )
-      .addCase(createVersion.pending, (state, action) =>
-        startMutation(state, action.meta.requestId),
-      )
+      .addCase(createVersion.pending, (state, action) => {
+        startMutation(state, action.meta.requestId);
+        state.mutationByEntity[`strategy:${action.meta.arg.strategyId}`] =
+          action.meta.requestId;
+      })
       .addCase(createVersion.rejected, (state, action) =>
         failMutation(
           state,
@@ -507,9 +525,11 @@ const paperSlice = createSlice({
           action.payload,
         ),
       )
-      .addCase(pauseLive.pending, (state, action) =>
-        startMutation(state, action.meta.requestId),
-      )
+      .addCase(pauseLive.pending, (state, action) => {
+        startMutation(state, action.meta.requestId);
+        state.mutationByEntity[`live:${action.meta.arg}`] =
+          action.meta.requestId;
+      })
       .addCase(pauseLive.rejected, (state, action) =>
         failMutation(
           state,
@@ -518,9 +538,11 @@ const paperSlice = createSlice({
           action.payload,
         ),
       )
-      .addCase(resumeLive.pending, (state, action) =>
-        startMutation(state, action.meta.requestId),
-      )
+      .addCase(resumeLive.pending, (state, action) => {
+        startMutation(state, action.meta.requestId);
+        state.mutationByEntity[`live:${action.meta.arg}`] =
+          action.meta.requestId;
+      })
       .addCase(resumeLive.rejected, (state, action) =>
         failMutation(
           state,
@@ -529,9 +551,11 @@ const paperSlice = createSlice({
           action.payload,
         ),
       )
-      .addCase(stopLive.pending, (state, action) =>
-        startMutation(state, action.meta.requestId),
-      )
+      .addCase(stopLive.pending, (state, action) => {
+        startMutation(state, action.meta.requestId);
+        state.mutationByEntity[`live:${action.meta.arg}`] =
+          action.meta.requestId;
+      })
       .addCase(stopLive.rejected, (state, action) =>
         failMutation(
           state,
@@ -589,7 +613,11 @@ const paperSlice = createSlice({
           return;
         liveAdapter.upsertOne(state.live, action.payload);
         state.error = null;
-        settleOp(state, "live");
+        if (state.activeOps.live === action.meta.requestId) {
+          state.activeOps.live = null;
+          state.liveOpRunId = null;
+          if (!isAnyActive(state)) state.status = "idle";
+        }
       })
       .addCase(fetchLiveList.fulfilled, (state, action) => {
         if (state.activeOps.live !== action.meta.requestId) return;
@@ -613,7 +641,11 @@ const paperSlice = createSlice({
         });
         liveAdapter.setAll(state.live, merged);
         state.error = null;
-        settleOp(state, "live");
+        if (state.activeOps.live === action.meta.requestId) {
+          state.activeOps.live = null;
+          state.liveOpRunId = null;
+          if (!isAnyActive(state)) state.status = "idle";
+        }
       })
       .addCase(fetchOrders.fulfilled, (state, action) => {
         if (state.activeOps.orders !== action.meta.requestId) return;
@@ -652,19 +684,38 @@ const paperSlice = createSlice({
       })
       .addCase(updateStrategy.fulfilled, (state, action) => {
         if (!state.activeMutations.includes(action.meta.requestId)) return;
-        strategiesAdapter.upsertOne(state.strategies, action.payload);
-        state.error = null;
+        // A later mutation for the same strategy (e.g. delete) supersedes
+        // this response; applying it would resurrect stale state.
+        if (
+          state.mutationByEntity[`strategy:${action.meta.arg.id}`] ===
+          action.meta.requestId
+        ) {
+          strategiesAdapter.upsertOne(state.strategies, action.payload);
+          state.error = null;
+        }
         settleMutation(state, action.meta.requestId);
       })
       .addCase(deleteStrategy.fulfilled, (state, action) => {
         if (!state.activeMutations.includes(action.meta.requestId)) return;
-        strategiesAdapter.removeOne(state.strategies, action.payload);
-        delete state.versionsByStrategy[action.payload];
-        state.error = null;
+        if (
+          state.mutationByEntity[`strategy:${action.meta.arg}`] ===
+          action.meta.requestId
+        ) {
+          strategiesAdapter.removeOne(state.strategies, action.payload);
+          delete state.versionsByStrategy[action.payload];
+          state.error = null;
+        }
         settleMutation(state, action.meta.requestId);
       })
       .addCase(createVersion.fulfilled, (state, action) => {
         if (!state.activeMutations.includes(action.meta.requestId)) return;
+        if (
+          state.mutationByEntity[`strategy:${action.meta.arg.strategyId}`] !==
+          action.meta.requestId
+        ) {
+          settleMutation(state, action.meta.requestId);
+          return;
+        }
         const list = state.versionsByStrategy[action.payload.strategyId] ?? [];
         const rest = list.filter((v) => v.id !== action.payload.id);
         state.versionsByStrategy[action.payload.strategyId] = [
@@ -690,26 +741,56 @@ const paperSlice = createSlice({
       })
       .addCase(pauseLive.fulfilled, (state, action) => {
         if (!state.activeMutations.includes(action.meta.requestId)) return;
-        delete state.liveReads[action.payload.id];
-        state.activeOps.live = null;
-        liveAdapter.upsertOne(state.live, action.payload);
-        state.error = null;
+        if (
+          state.mutationByEntity[`live:${action.meta.arg}`] ===
+          action.meta.requestId
+        ) {
+          // Invalidate only this run's read slot; another run's pending
+          // read keeps its requestId and still applies.
+          delete state.liveReads[action.payload.id];
+          if (state.liveOpRunId === action.payload.id) {
+            state.liveOpRunId = null;
+            state.activeOps.live = null;
+          }
+          liveAdapter.upsertOne(state.live, action.payload);
+          state.error = null;
+        }
         settleMutation(state, action.meta.requestId);
       })
       .addCase(resumeLive.fulfilled, (state, action) => {
         if (!state.activeMutations.includes(action.meta.requestId)) return;
-        delete state.liveReads[action.payload.id];
-        state.activeOps.live = null;
-        liveAdapter.upsertOne(state.live, action.payload);
-        state.error = null;
+        if (
+          state.mutationByEntity[`live:${action.meta.arg}`] ===
+          action.meta.requestId
+        ) {
+          // Invalidate only this run's read slot; another run's pending
+          // read keeps its requestId and still applies.
+          delete state.liveReads[action.payload.id];
+          if (state.liveOpRunId === action.payload.id) {
+            state.liveOpRunId = null;
+            state.activeOps.live = null;
+          }
+          liveAdapter.upsertOne(state.live, action.payload);
+          state.error = null;
+        }
         settleMutation(state, action.meta.requestId);
       })
       .addCase(stopLive.fulfilled, (state, action) => {
         if (!state.activeMutations.includes(action.meta.requestId)) return;
-        delete state.liveReads[action.payload.id];
-        state.activeOps.live = null;
-        liveAdapter.upsertOne(state.live, action.payload);
-        state.error = null;
+        if (
+          state.mutationByEntity[`live:${action.meta.arg}`] ===
+          action.meta.requestId
+        ) {
+          // Invalidate only this run's read slot; another run's pending
+          // read keeps its requestId and still applies.
+          delete state.liveReads[action.payload.id];
+          if (state.liveOpRunId === action.payload.id) {
+            state.liveOpRunId = null;
+            state.activeOps.live = null;
+          }
+          liveAdapter.upsertOne(state.live, action.payload);
+          state.error = null;
+        }
         settleMutation(state, action.meta.requestId);
       })
       // Private cache belongs to one account: logout (and a fresh explicit

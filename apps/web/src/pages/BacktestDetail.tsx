@@ -53,27 +53,81 @@ export default function BacktestDetail(): JSX.Element {
   const [attempt, setAttempt] = useState(0);
   const requests = useRef<{ abort: () => void }[]>([]);
 
+  // Track in-flight requests and prune each one as it settles, so retries
+  // and cursor pages never accumulate settled promises.
+  const track = useCallback(<T extends { abort: () => void }>(req: T): T => {
+    requests.current.push(req);
+    const prune = () => {
+      requests.current = requests.current.filter((r) => r !== req);
+    };
+    void (req as unknown as Promise<unknown>).then(prune, prune);
+    return req;
+  }, []);
+
   const loadLedger = useCallback(() => {
     if (id === undefined) return;
     setOrdersError(null);
     setFillsError(null);
-    const ordersReq = dispatch(fetchOrders({ kind: "backtests", runId: id }));
-    const fillsReq = dispatch(fetchFills({ kind: "backtests", runId: id }));
-    requests.current = [...requests.current, ordersReq, fillsReq];
+    const ordersReq = track(
+      dispatch(fetchOrders({ kind: "backtests", runId: id })),
+    );
+    const fillsReq = track(
+      dispatch(fetchFills({ kind: "backtests", runId: id })),
+    );
     void ordersReq.unwrap().catch((err: unknown) => {
       if (!isAbortError(err)) setOrdersError(err as ApiError);
     });
     void fillsReq.unwrap().catch((err: unknown) => {
       if (!isAbortError(err)) setFillsError(err as ApiError);
     });
-  }, [dispatch, id]);
+  }, [dispatch, id, track]);
+
+  const loadMoreOrders = useCallback(() => {
+    if (id === undefined || orders.nextCursor === null) return;
+    const req = track(
+      dispatch(
+        fetchOrders({
+          kind: "backtests",
+          runId: id,
+          cursor: orders.nextCursor,
+        }),
+      ),
+    );
+    void req
+      .unwrap()
+      .then(() => setOrdersError(null))
+      .catch((err: unknown) => {
+        if (!isAbortError(err)) setOrdersError(err as ApiError);
+      });
+  }, [dispatch, id, orders.nextCursor, track]);
+
+  const loadMoreFills = useCallback(() => {
+    if (id === undefined || fills.nextCursor === null) return;
+    const req = track(
+      dispatch(
+        fetchFills({ kind: "backtests", runId: id, cursor: fills.nextCursor }),
+      ),
+    );
+    void req
+      .unwrap()
+      .then(() => setFillsError(null))
+      .catch((err: unknown) => {
+        if (!isAbortError(err)) setFillsError(err as ApiError);
+      });
+  }, [dispatch, id, fills.nextCursor, track]);
+
+  // A failed cursor page retries that cursor (loaded pages stay); only a
+  // failed first page reloads from page one.
+  const retryOrders = () =>
+    orders.items.length > 0 ? loadMoreOrders() : loadLedger();
+  const retryFills = () =>
+    fills.items.length > 0 ? loadMoreFills() : loadLedger();
 
   const load = useCallback(() => {
     if (id === undefined) return;
     for (const req of requests.current) req.abort();
     setLoadError(null);
-    const main = dispatch(fetchBacktest(id));
-    requests.current = [main];
+    const main = track(dispatch(fetchBacktest(id)));
     void main.unwrap().catch((err: unknown) => {
       if (!isAbortError(err)) setLoadError(err as ApiError);
     });
@@ -189,7 +243,7 @@ export default function BacktestDetail(): JSX.Element {
           severity="error"
           sx={{ mt: 2 }}
           action={
-            <Button color="inherit" size="small" onClick={loadLedger}>
+            <Button color="inherit" size="small" onClick={retryOrders}>
               Retry orders
             </Button>
           }
@@ -203,24 +257,14 @@ export default function BacktestDetail(): JSX.Element {
         errorMessage={
           ordersError !== null ? "Could not load orders — retry above." : null
         }
-        onLoadMore={() => {
-          if (orders.nextCursor !== null) {
-            void dispatch(
-              fetchOrders({
-                kind: "backtests",
-                runId: id,
-                cursor: orders.nextCursor,
-              }),
-            );
-          }
-        }}
+        onLoadMore={loadMoreOrders}
       />
       {fillsError !== null ? (
         <Alert
           severity="error"
           sx={{ mt: 2 }}
           action={
-            <Button color="inherit" size="small" onClick={loadLedger}>
+            <Button color="inherit" size="small" onClick={retryFills}>
               Retry fills
             </Button>
           }
@@ -234,17 +278,7 @@ export default function BacktestDetail(): JSX.Element {
         errorMessage={
           fillsError !== null ? "Could not load fills — retry above." : null
         }
-        onLoadMore={() => {
-          if (fills.nextCursor !== null) {
-            void dispatch(
-              fetchFills({
-                kind: "backtests",
-                runId: id,
-                cursor: fills.nextCursor,
-              }),
-            );
-          }
-        }}
+        onLoadMore={loadMoreFills}
       />
     </>
   );

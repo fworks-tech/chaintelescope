@@ -16,6 +16,7 @@ import {
   loginUser,
   registerUser,
   selectAuthError,
+  selectAuthLoggingOut,
   selectAuthStatus,
 } from "../store/auth/authSlice.js";
 import { useAppDispatch, useAppSelector } from "../store/hooks.ts";
@@ -32,6 +33,7 @@ export default function Login(): JSX.Element {
   const [params] = useSearchParams();
   const error = useAppSelector(selectAuthError);
   const status = useAppSelector(selectAuthStatus);
+  const loggingOut = useAppSelector(selectAuthLoggingOut);
   const [mode, setMode] = useState<"login" | "register">("login");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -109,7 +111,7 @@ export default function Login(): JSX.Element {
             <Button
               type="submit"
               variant="contained"
-              disabled={status === "loading"}
+              disabled={status === "loading" || loggingOut}
             >
               {mode === "login" ? "Sign in" : "Create account"}
             </Button>

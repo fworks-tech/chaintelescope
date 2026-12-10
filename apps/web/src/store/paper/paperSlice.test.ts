@@ -10,15 +10,17 @@ import { HttpApiError } from "../../api/client.js";
 import { authReducer, loginUser } from "../auth/authSlice.js";
 import {
   createVersion,
+  stopLive,
   fetchBacktest,
   fetchBacktests,
   fetchVersions,
   updateStrategy,
   fetchLive,
   fetchOrders,
+  deleteStrategy,
+  pauseLive,
   fetchStrategies,
   paperReducer,
-  pauseLive,
   selectAllStrategies,
   selectFillsByRun,
   selectLiveById,
@@ -37,6 +39,8 @@ vi.mock("../../api/client.js", async (importOriginal) => ({
   listPaperBacktests: vi.fn(),
   getPaperBacktest: vi.fn(),
   updatePaperStrategy: vi.fn(),
+  deletePaperStrategy: vi.fn(),
+  stopPaperLive: vi.fn(),
   logout: vi.fn(),
   createPaperVersion: vi.fn(),
   submitPaperBacktest: vi.fn(),
@@ -55,6 +59,8 @@ async function loadMocks() {
     listPaperBacktests: vi.mocked(client.listPaperBacktests),
     getPaperBacktest: vi.mocked(client.getPaperBacktest),
     updatePaperStrategy: vi.mocked(client.updatePaperStrategy),
+    deletePaperStrategy: vi.mocked(client.deletePaperStrategy),
+    stopPaperLive: vi.mocked(client.stopPaperLive),
     logout: vi.mocked(client.logout),
     createPaperVersion: vi.mocked(client.createPaperVersion),
     submitPaperBacktest: vi.mocked(client.submitPaperBacktest),
@@ -431,5 +437,60 @@ describe("paper store hardening", () => {
 
     expect(selectAllStrategies(store.getState())).toEqual([]);
     expect(selectVersionsFor("s1")(store.getState())).toEqual([]);
+  });
+});
+
+describe("paper mutation ordering", () => {
+  it("does not resurrect a deleted strategy from a late update", async () => {
+    const { listPaperStrategies, updatePaperStrategy, deletePaperStrategy } =
+      await loadMocks();
+    listPaperStrategies.mockResolvedValueOnce({ items: [strategy("s1")] });
+    let resolveUpdate!: (v: PaperStrategyDto) => void;
+    updatePaperStrategy.mockReturnValueOnce(
+      new Promise<PaperStrategyDto>((resolve) => {
+        resolveUpdate = resolve;
+      }),
+    );
+    deletePaperStrategy.mockResolvedValueOnce(undefined);
+    const store = await makeAuthedStore();
+    await store.dispatch(fetchStrategies());
+
+    const updating = store.dispatch(
+      updateStrategy({ id: "s1", patch: { enabled: false } }),
+    );
+    await store.dispatch(deleteStrategy("s1"));
+    resolveUpdate({ ...strategy("s1"), enabled: false });
+    await updating;
+
+    expect(selectAllStrategies(store.getState())).toEqual([]);
+  });
+
+  it("keeps the newest lifecycle result per simulation", async () => {
+    const { getPaperLive, pausePaperLive, stopPaperLive } = await loadMocks();
+    getPaperLive.mockResolvedValueOnce(live("running"));
+    let resolvePause!: (v: PaperLiveDto) => void;
+    let resolveStop!: (v: PaperLiveDto) => void;
+    pausePaperLive.mockReturnValueOnce(
+      new Promise<PaperLiveDto>((resolve) => {
+        resolvePause = resolve;
+      }),
+    );
+    stopPaperLive.mockReturnValueOnce(
+      new Promise<PaperLiveDto>((resolve) => {
+        resolveStop = resolve;
+      }),
+    );
+    const store = await makeAuthedStore();
+    const { fetchLive } = await import("./paperSlice.js");
+    await store.dispatch(fetchLive("l1"));
+
+    const pausing = store.dispatch(pauseLive("l1"));
+    const stopping = store.dispatch(stopLive("l1"));
+    resolveStop(live("stopped"));
+    resolvePause(live("paused"));
+    await Promise.all([pausing, stopping]);
+
+    const { selectLiveById } = await import("./paperSlice.js");
+    expect(selectLiveById(store.getState(), "l1")?.status).toBe("stopped");
   });
 });

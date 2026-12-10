@@ -195,3 +195,30 @@ describe("auth refresh races", () => {
     expect(selectAccessToken(store.getState())).toBeNull();
   });
 });
+
+describe("logout settling", () => {
+  it("blocks sign-in while logout is still pending", async () => {
+    const { login, logout } = await loadMocks();
+    login.mockResolvedValueOnce(session);
+    let resolveLogout!: (v: undefined) => void;
+    logout.mockReturnValueOnce(
+      new Promise<undefined>((resolve) => {
+        resolveLogout = resolve;
+      }),
+    );
+    const store = makeStore();
+    await store.dispatch(loginUser({ email: "a@b.co", password: "pw" }));
+
+    const loggingOut = store.dispatch(logoutUser());
+    expect(store.getState().auth.loggingOut).toBe(true);
+    expect(selectAccessToken(store.getState())).toBeNull();
+
+    await store.dispatch(loginUser({ email: "a@b.co", password: "pw" }));
+    expect(login).toHaveBeenCalledOnce();
+    expect(selectAccessToken(store.getState())).toBeNull();
+
+    resolveLogout(undefined);
+    await loggingOut;
+    expect(store.getState().auth.loggingOut).toBe(false);
+  });
+});

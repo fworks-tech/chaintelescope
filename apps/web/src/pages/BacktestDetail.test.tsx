@@ -263,3 +263,63 @@ describe("BacktestDetail ledger failures", () => {
     ).toBeInTheDocument();
   });
 });
+
+describe("BacktestDetail load-more failures", () => {
+  it("retries the failed cursor page without discarding loaded pages", async () => {
+    const mocks = await loadMocks();
+    mocks.getPaperBacktest.mockResolvedValue(backtest);
+    mocks.getPaperOrders
+      .mockResolvedValueOnce({
+        items: [
+          {
+            id: "o1",
+            runId: "b1",
+            side: "buy",
+            type: "market",
+            asset: "BTC",
+            quantity: 0.5,
+            limitPrice: null,
+            status: "filled",
+            decidedCandle: "2026-01-01T01:00:00.000Z",
+            createdAt: "2026-01-01T01:00:00.000Z",
+          },
+        ],
+        nextCursor: "c2",
+      })
+      .mockRejectedValueOnce(new HttpApiError(503, "down"))
+      .mockResolvedValueOnce({
+        items: [
+          {
+            id: "o2",
+            runId: "b1",
+            side: "sell",
+            type: "market",
+            asset: "ETH",
+            quantity: 2,
+            limitPrice: null,
+            status: "filled",
+            decidedCandle: "2026-01-01T05:00:00.000Z",
+            createdAt: "2026-01-01T05:00:00.000Z",
+          },
+        ],
+        nextCursor: null,
+      });
+    mocks.getPaperFills.mockResolvedValue(emptyPage);
+    renderDetail();
+    await screen.findByRole("table", { name: "Paper orders" });
+
+    fireEvent.click(screen.getByRole("button", { name: "Load more orders" }));
+    expect(await screen.findByText(/Orders unavailable/)).toBeInTheDocument();
+    expect(screen.getAllByText("BTC").length).toBeGreaterThanOrEqual(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry orders" }));
+    expect(await screen.findByText("ETH")).toBeInTheDocument();
+    expect(mocks.getPaperOrders).toHaveBeenLastCalledWith(
+      "tok",
+      "backtests",
+      "b1",
+      { cursor: "c2", limit: 50 },
+      expect.anything(),
+    );
+  });
+});

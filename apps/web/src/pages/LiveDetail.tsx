@@ -79,37 +79,93 @@ export default function LiveDetail(): JSX.Element {
   const [attempt, setAttempt] = useState(0);
   const requests = useRef<{ abort: () => void }[]>([]);
 
+  // Prune settled requests and count ledger flights: the 30s poll must
+  // neither accumulate settled promises nor supersede a user load-more.
+  const ledgerInFlight = useRef(0);
+  const track = useCallback(<T extends { abort: () => void }>(req: T): T => {
+    requests.current.push(req);
+    const prune = () => {
+      requests.current = requests.current.filter((r) => r !== req);
+    };
+    void (req as unknown as Promise<unknown>).then(prune, prune);
+    return req;
+  }, []);
+  const trackLedger = useCallback(
+    <T extends { abort: () => void; unwrap: () => Promise<unknown> }>(
+      req: T,
+      onError: (err: ApiError) => void,
+    ): T => {
+      ledgerInFlight.current += 1;
+      const settle = () => {
+        ledgerInFlight.current = Math.max(0, ledgerInFlight.current - 1);
+      };
+      void (req as unknown as Promise<unknown>).then(settle, settle);
+      void req.unwrap().catch((err: unknown) => {
+        if (!isAbortError(err)) onError(err as ApiError);
+      });
+      return track(req);
+    },
+    [track],
+  );
+
   const loadLedger = useCallback(() => {
     if (id === undefined) return;
     setOrdersError(null);
     setFillsError(null);
-    const ordersReq = dispatch(
-      fetchOrders({ kind: "live-simulations", runId: id }),
+    trackLedger(
+      dispatch(fetchOrders({ kind: "live-simulations", runId: id })),
+      setOrdersError,
     );
-    const fillsReq = dispatch(
-      fetchFills({ kind: "live-simulations", runId: id }),
+    trackLedger(
+      dispatch(fetchFills({ kind: "live-simulations", runId: id })),
+      setFillsError,
     );
-    requests.current = [...requests.current, ordersReq, fillsReq];
-    void ordersReq.unwrap().catch((err: unknown) => {
-      if (!isAbortError(err)) setOrdersError(err as ApiError);
-    });
-    void fillsReq.unwrap().catch((err: unknown) => {
-      if (!isAbortError(err)) setFillsError(err as ApiError);
-    });
-  }, [dispatch, id]);
+  }, [dispatch, id, trackLedger]);
+
+  const loadMoreOrders = useCallback(() => {
+    if (id === undefined || orders.nextCursor === null) return;
+    trackLedger(
+      dispatch(
+        fetchOrders({
+          kind: "live-simulations",
+          runId: id,
+          cursor: orders.nextCursor,
+        }),
+      ),
+      setOrdersError,
+    );
+  }, [dispatch, id, orders.nextCursor, trackLedger]);
+
+  const loadMoreFills = useCallback(() => {
+    if (id === undefined || fills.nextCursor === null) return;
+    trackLedger(
+      dispatch(
+        fetchFills({
+          kind: "live-simulations",
+          runId: id,
+          cursor: fills.nextCursor,
+        }),
+      ),
+      setFillsError,
+    );
+  }, [dispatch, id, fills.nextCursor, trackLedger]);
+
+  const retryOrders = () =>
+    orders.items.length > 0 ? loadMoreOrders() : loadLedger();
+  const retryFills = () =>
+    fills.items.length > 0 ? loadMoreFills() : loadLedger();
 
   const load = useCallback(() => {
     if (id === undefined) return;
     for (const req of requests.current) req.abort();
     requests.current = [];
     setLoadError(null);
-    const main = dispatch(fetchLive(id));
-    requests.current = [main];
+    const main = track(dispatch(fetchLive(id)));
     void main.unwrap().catch((err: unknown) => {
       if (!isAbortError(err)) setLoadError(err as ApiError);
     });
     loadLedger();
-  }, [dispatch, id, loadLedger]);
+  }, [dispatch, id, loadLedger, track]);
 
   useEffect(() => {
     load();
@@ -135,7 +191,11 @@ export default function LiveDetail(): JSX.Element {
     if (liveStatus !== "running" && liveStatus !== "paused") return;
     const timer = setInterval(() => {
       void dispatch(fetchLive(id));
-      if (ordersLenRef.current <= 50 && fillsLenRef.current <= 50) {
+      if (
+        ledgerInFlight.current === 0 &&
+        ordersLenRef.current <= 50 &&
+        fillsLenRef.current <= 50
+      ) {
         loadLedger();
       }
     }, REFRESH_MS);
@@ -355,7 +415,7 @@ export default function LiveDetail(): JSX.Element {
           severity="error"
           sx={{ mt: 2 }}
           action={
-            <Button color="inherit" size="small" onClick={loadLedger}>
+            <Button color="inherit" size="small" onClick={retryOrders}>
               Retry orders
             </Button>
           }
@@ -369,24 +429,14 @@ export default function LiveDetail(): JSX.Element {
         errorMessage={
           ordersError !== null ? "Could not load orders — retry above." : null
         }
-        onLoadMore={() => {
-          if (orders.nextCursor !== null) {
-            void dispatch(
-              fetchOrders({
-                kind: "live-simulations",
-                runId: id,
-                cursor: orders.nextCursor,
-              }),
-            );
-          }
-        }}
+        onLoadMore={loadMoreOrders}
       />
       {fillsError !== null ? (
         <Alert
           severity="error"
           sx={{ mt: 2 }}
           action={
-            <Button color="inherit" size="small" onClick={loadLedger}>
+            <Button color="inherit" size="small" onClick={retryFills}>
               Retry fills
             </Button>
           }
@@ -400,17 +450,7 @@ export default function LiveDetail(): JSX.Element {
         errorMessage={
           fillsError !== null ? "Could not load fills — retry above." : null
         }
-        onLoadMore={() => {
-          if (fills.nextCursor !== null) {
-            void dispatch(
-              fetchFills({
-                kind: "live-simulations",
-                runId: id,
-                cursor: fills.nextCursor,
-              }),
-            );
-          }
-        }}
+        onLoadMore={loadMoreFills}
       />
     </>
   );

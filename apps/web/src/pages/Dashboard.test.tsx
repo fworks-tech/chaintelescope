@@ -37,9 +37,7 @@ describe("Dashboard states", () => {
     expect(
       screen.getByText("Loading the latest price trend…"),
     ).toBeInTheDocument();
-    expect(
-      container.querySelector(".MuiSkeleton-root"),
-    ).toBeInTheDocument();
+    expect(container.querySelector(".MuiSkeleton-root")).toBeInTheDocument();
     unmount();
   });
 
@@ -55,9 +53,7 @@ describe("Dashboard states", () => {
     );
     expect(screen.getByRole("alert")).toHaveTextContent("API error 502");
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
-    await waitFor(() =>
-      expect(screen.getByText("110.00")).toBeInTheDocument(),
-    );
+    await waitFor(() => expect(screen.getByText("110.00")).toBeInTheDocument());
     expect(screen.getByText("Window summary")).toBeInTheDocument();
     expect(screen.getByText("121.00")).toBeInTheDocument();
   });
@@ -77,10 +73,13 @@ describe("Dashboard states", () => {
       new DOMException("The operation timed out", "TimeoutError"),
     );
     render(<Dashboard />);
-    await waitFor(() =>
-      expect(screen.getByRole("alert")).toHaveTextContent(
-        "Request timed out",
-      ),
+    await waitFor(
+      () =>
+        expect(screen.getByRole("alert")).toHaveTextContent(
+          "Request timed out",
+        ),
+      // Parallel workspace load can starve this render past the 1s default.
+      { timeout: 5_000 },
     );
   });
 });

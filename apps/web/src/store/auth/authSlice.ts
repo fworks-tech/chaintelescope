@@ -30,29 +30,39 @@ import {
 export const loginUser = createAsyncThunk<
   AuthSessionResponse,
   LoginPayload,
-  { rejectValue: ApiError }
->("auth/login", async (payload, { signal, rejectWithValue }) => {
-  try {
-    return await loginRequest(payload, signal);
-  } catch (err) {
-    return rejectWithValue(toApiError(err));
-  }
-});
+  { rejectValue: ApiError; state: { auth: AuthState } }
+>(
+  "auth/login",
+  async (payload, { signal, rejectWithValue }) => {
+    try {
+      return await loginRequest(payload, signal);
+    } catch (err) {
+      return rejectWithValue(toApiError(err));
+    }
+  },
+  // A sign-in racing a pending logout would lose its cookie/session to the
+  // older logout response — block until logout settles.
+  { condition: (_arg, { getState }) => !getState().auth.loggingOut },
+);
 
 export const registerUser = createAsyncThunk<
   AuthSessionResponse,
   LoginPayload,
-  { rejectValue: ApiError }
->("auth/register", async (payload, { signal, rejectWithValue }) => {
-  try {
-    // POST /auth/register returns the created user only (no session): sign
-    // in with the same credentials so the slice always stores a real token.
-    await registerRequest(payload, signal);
-    return await loginRequest(payload, signal);
-  } catch (err) {
-    return rejectWithValue(toApiError(err));
-  }
-});
+  { rejectValue: ApiError; state: { auth: AuthState } }
+>(
+  "auth/register",
+  async (payload, { signal, rejectWithValue }) => {
+    try {
+      // POST /auth/register returns the created user only (no session): sign
+      // in with the same credentials so the slice always stores a real token.
+      await registerRequest(payload, signal);
+      return await loginRequest(payload, signal);
+    } catch (err) {
+      return rejectWithValue(toApiError(err));
+    }
+  },
+  { condition: (_arg, { getState }) => !getState().auth.loggingOut },
+);
 
 let bootstrapAttempted = false;
 let refreshInFlight: Promise<AuthSessionResponse> | null = null;
@@ -104,6 +114,8 @@ export interface AuthState {
   bootstrapped: boolean;
   /** Bumped on logout: completions from older epochs are ignored. */
   epoch: number;
+  /** True while a logout request is in flight; sign-in waits for it. */
+  loggingOut: boolean;
   /** Session epoch captured when each auth request started, by requestId. */
   pendingEpochs: Record<string, number>;
 }
@@ -115,6 +127,7 @@ const initialState: AuthState = {
   error: null,
   bootstrapped: false,
   epoch: 0,
+  loggingOut: false,
   pendingEpochs: {},
 };
 
@@ -130,6 +143,7 @@ const authSlice = createSlice({
     clearSession(state) {
       clearSession(state);
       state.epoch += 1;
+      state.loggingOut = false;
       state.bootstrapped = true;
       state.status = "idle";
       state.error = null;
@@ -145,6 +159,7 @@ const authSlice = createSlice({
           // Pending records stay: their epoch no longer matches, so their
           // completions are ignored whenever they eventually land.
           state.epoch += 1;
+          state.loggingOut = true;
           clearSession(state);
           state.bootstrapped = true;
           state.status = "idle";
@@ -210,6 +225,7 @@ const authSlice = createSlice({
       .addCase(registerUser.rejected, rejected)
       .addCase(refreshSession.rejected, rejected)
       .addCase(logoutUser.fulfilled, (state) => {
+        state.loggingOut = false;
         clearSession(state);
         state.status = "idle";
         state.error = null;
@@ -229,5 +245,7 @@ export const selectAuthStatus = (state: { auth: AuthState }) =>
 export const selectAuthError = (state: { auth: AuthState }) => state.auth.error;
 export const selectAuthBootstrapped = (state: { auth: AuthState }) =>
   state.auth.bootstrapped;
+export const selectAuthLoggingOut = (state: { auth: AuthState }) =>
+  state.auth.loggingOut;
 export const selectIsAuthenticated = (state: { auth: AuthState }) =>
   typeof state.auth.token === "string" && state.auth.token.length > 0;
