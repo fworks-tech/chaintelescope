@@ -72,6 +72,8 @@ export interface PaperBacktestResult {
   readonly cash: number;
   readonly finalEquity: number;
   readonly gaps: readonly string[];
+  /** Ativos cuja série veio marcada como stale (sem ler relógio aqui). */
+  readonly staleAssets: readonly string[];
   readonly metrics: PaperBacktestMetrics;
 }
 
@@ -310,6 +312,7 @@ export function runPaperBacktest(
     cash,
     finalEquity,
     gaps: [...gaps].sort(),
+    staleAssets: assets.filter((asset) => byAsset.get(asset)!.stale),
     metrics: {
       netReturn: finalEquity / input.config.startingBalance - 1,
       maxDrawdown,

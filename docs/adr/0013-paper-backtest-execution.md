@@ -50,13 +50,13 @@ clock or randomness.
 
 ### Metrics
 
-| Metric | Formula |
-|---|---|
-| Net return | `finalEquity / startingBalance - 1` |
+| Metric       | Formula                                                                     |
+| ------------ | --------------------------------------------------------------------------- |
+| Net return   | `finalEquity / startingBalance - 1`                                         |
 | Max drawdown | `max over t of (peak_t - equity_t) / peak_t`, `peak_t = max equity up to t` |
-| Win rate | profitable closed trades / closed trades (`0` when none) |
-| Trade count | number of sells (each closes one position) |
-| Fees total | sum of every fill fee |
+| Win rate     | profitable closed trades / closed trades (`0` when none)                    |
+| Trade count  | number of sells (each closes one position)                                  |
+| Fees total   | sum of every fill fee                                                       |
 
 `equity_t = cash + Σ quantity_asset * lastClose_asset` at each timeline
 timestamp, after that timestamp's fills. An open position at the end is
@@ -72,18 +72,18 @@ and metrics.
 
 ## Alternatives Considered
 
-| Option | Pros | Cons | Why Rejected |
-|---|---|---|---|
-| Fill at the signal candle close | Simpler loop | Uses the price that produced the signal | Lookahead; the spec requires next-candle execution |
-| All-in per asset | More capital deployed | One asset starves the rest in a multi-asset strategy | Equal allocation keeps assets independent |
-| Best-price limit fill (open if better) | Closer to exchanges | Extra branch, harder to reconcile | The spec says fill at the limit; revisit for live |
-| Integer minor units for cash | Exact accounting | Conversion everywhere, NUMERIC in the DB anyhow | Float with a clamp is enough for the MVP |
+| Option                                 | Pros                  | Cons                                                 | Why Rejected                                       |
+| -------------------------------------- | --------------------- | ---------------------------------------------------- | -------------------------------------------------- |
+| Fill at the signal candle close        | Simpler loop          | Uses the price that produced the signal              | Lookahead; the spec requires next-candle execution |
+| All-in per asset                       | More capital deployed | One asset starves the rest in a multi-asset strategy | Equal allocation keeps assets independent          |
+| Best-price limit fill (open if better) | Closer to exchanges   | Extra branch, harder to reconcile                    | The spec says fill at the limit; revisit for live  |
+| Integer minor units for cash           | Exact accounting      | Conversion everywhere, NUMERIC in the DB anyhow      | Float with a clamp is enough for the MVP           |
 
 ## Consequences
 
-- Gaps and stale series are surfaced on the result (`gaps`); the engine never
-  fabricates a price. A caller that wants to refuse a run with gaps decides
-  that at the API boundary (#226).
+- Gaps and stale series are surfaced on the result (`gaps`, `staleAssets`);
+  the engine never fabricates a price. A caller that wants to refuse a run with
+  gaps or stale input decides that at the API boundary (#226).
 - Orders are only materialised once filled, so the persisted ledger (#226)
   stores filled orders and their single fill; there is nothing to cancel.
 - The equity curve is one point per union timestamp, so assets with different

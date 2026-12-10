@@ -138,6 +138,18 @@ describe("paper backtest", () => {
     expect(result.gaps).toContain(ts(2));
   });
 
+  it("surfaces a stale series even when there are no gaps", () => {
+    const base = input(strategy(group("gt", 15), group("lt", 15)), [
+      candle(0, 20, 20),
+    ]);
+    const result = runPaperBacktest({
+      ...base,
+      series: [{ ...base.series[0]!, stale: true }],
+    });
+    expect(result.gaps).toEqual([]);
+    expect(result.staleAssets).toEqual(["BTC"]);
+  });
+
   it("caps each entry by the cash on hand, never overspending", () => {
     const candles = [
       candle(0, 10, 20),
