@@ -1,0 +1,523 @@
+import { useEffect, useMemo, useRef, useState, type JSX } from "react";
+import {
+  Alert,
+  AlertTitle,
+  Checkbox,
+  FormControlLabel,
+  Box,
+  Button,
+  Card,
+  CardContent,
+  Chip,
+  MenuItem,
+  Skeleton,
+  Stack,
+  TextField,
+  Typography,
+} from "@mui/material";
+import { useNavigate, useParams } from "react-router-dom";
+import {
+  validatePaperStrategyDefinition,
+  type PaperCandleInterval,
+  type PaperStrategyDefinition,
+  type PaperStrategyVersionDto,
+} from "@chaintelescope/shared";
+import type { ApiError } from "../api/client.ts";
+import IndicatorEditor from "../components/IndicatorEditor.tsx";
+import PageHeader from "../components/PageHeader.tsx";
+import { PaperBanner } from "../components/PaperPanels.tsx";
+import RuleGroupEditor from "../components/RuleGroupEditor.tsx";
+import {
+  PAPER_ASSET_CANDIDATES,
+  defaultDefinition,
+  formatApiError,
+  formatTimestamp,
+  isAbortError,
+} from "../lib/paper.ts";
+import { useAppDispatch, useAppSelector } from "../store/hooks.ts";
+import {
+  createLive,
+  createVersion,
+  fetchStrategies,
+  fetchVersions,
+  selectStrategyById,
+  selectVersionsFor,
+  submitBacktest,
+} from "../store/paper/paperSlice.js";
+
+const INTERVAL_MS: Record<PaperCandleInterval, number> = {
+  "1h": 3_600_000,
+  "1d": 86_400_000,
+};
+const MAX_CANDLES = 720;
+
+function toLocalInput(date: Date): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+export default function StrategyBuilder(): JSX.Element {
+  const { id: strategyId } = useParams();
+  const dispatch = useAppDispatch();
+  const navigate = useNavigate();
+  const strategy = useAppSelector((state) =>
+    strategyId === undefined
+      ? undefined
+      : selectStrategyById(state, strategyId),
+  );
+  const versions = useAppSelector(selectVersionsFor(strategyId ?? ""));
+
+  const [definition, setDefinition] = useState<PaperStrategyDefinition | null>(
+    null,
+  );
+  const [currentVersion, setCurrentVersion] =
+    useState<PaperStrategyVersionDto | null>(null);
+  const [loadError, setLoadError] = useState<ApiError | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [pendingAction, setPendingAction] = useState<string | null>(null);
+  const pendingRef = useRef(false);
+
+  // Synchronous ref guard: a second activation in the same tick cannot
+  // double-create versions/runs (server mints fresh idempotency keys).
+  const guard = async (key: string, run: () => Promise<void>) => {
+    if (pendingRef.current) return;
+    pendingRef.current = true;
+    setPendingAction(key);
+    try {
+      await run();
+    } finally {
+      pendingRef.current = false;
+      setPendingAction(null);
+    }
+  };
+
+  const now = useMemo(() => new Date(), []);
+  const [dateFrom, setDateFrom] = useState(() =>
+    toLocalInput(new Date(now.getTime() - 7 * 86_400_000)),
+  );
+  const [dateTo, setDateTo] = useState(() => toLocalInput(now));
+  const [balance, setBalance] = useState(10_000);
+  const [feeBps, setFeeBps] = useState(40);
+  const [slippageBps, setSlippageBps] = useState(10);
+  const [liveBalance, setLiveBalance] = useState(10_000);
+  const [liveFeeBps, setLiveFeeBps] = useState(40);
+  const [liveSlippageBps, setLiveSlippageBps] = useState(10);
+
+  useEffect(() => {
+    if (strategyId === undefined) return;
+    setDefinition(null);
+    setCurrentVersion(null);
+    setLoadError(null);
+    void dispatch(fetchStrategies());
+    const request = dispatch(fetchVersions(strategyId));
+    void request
+      .unwrap()
+      .then(({ items }) => {
+        const latest = items.at(-1);
+        setCurrentVersion(latest ?? null);
+        setDefinition(latest?.definition ?? defaultDefinition());
+      })
+      .catch((err: unknown) => {
+        if (!isAbortError(err)) setLoadError(err as ApiError);
+      });
+    return () => request.abort();
+  }, [dispatch, strategyId, attempt]);
+
+  const errors = useMemo(
+    () =>
+      definition === null ? [] : validatePaperStrategyDefinition(definition),
+    [definition],
+  );
+
+  if (strategyId === undefined) return <></>;
+
+  if (loadError !== null) {
+    return (
+      <>
+        <PageHeader title="Strategy builder" />
+        <Alert
+          severity="error"
+          action={
+            <Button
+              color="inherit"
+              size="small"
+              onClick={() => setAttempt((n) => n + 1)}
+            >
+              Try again
+            </Button>
+          }
+        >
+          <AlertTitle>Strategy unavailable</AlertTitle>
+          {formatApiError(loadError)}
+        </Alert>
+      </>
+    );
+  }
+
+  if (definition === null) {
+    return (
+      <>
+        <PageHeader
+          title="Strategy builder"
+          caption="Loading the latest saved version…"
+        />
+        <Card>
+          <CardContent>
+            <Skeleton width="35%" height={24} />
+            <Skeleton variant="rounded" height={180} sx={{ mt: 2 }} />
+          </CardContent>
+        </Card>
+      </>
+    );
+  }
+
+  const assetOptions = [
+    ...new Set([...PAPER_ASSET_CANDIDATES, ...definition.assets]),
+  ];
+
+  const saveVersion = async () => {
+    setActionError(null);
+    try {
+      const saved = await dispatch(
+        createVersion({ strategyId, definition }),
+      ).unwrap();
+      setCurrentVersion(saved);
+    } catch (err) {
+      setActionError(formatApiError(err as ApiError));
+    }
+  };
+
+  const runBacktest = async () => {
+    if (currentVersion === null) return;
+    setActionError(null);
+    const from = new Date(dateFrom);
+    const to = new Date(dateTo);
+    if (
+      Number.isNaN(from.getTime()) ||
+      Number.isNaN(to.getTime()) ||
+      from >= to ||
+      to.getTime() - from.getTime() >
+        MAX_CANDLES * INTERVAL_MS[currentVersion.definition.interval]
+    ) {
+      setActionError(
+        `Date range must be positive and within ${MAX_CANDLES} candles of the saved version's interval.`,
+      );
+      return;
+    }
+    try {
+      const run = await dispatch(
+        submitBacktest({
+          strategyVersionId: currentVersion.id,
+          dateFrom: from.toISOString(),
+          dateTo: to.toISOString(),
+          startingBalance: balance,
+          feeBps,
+          slippageBps,
+        }),
+      ).unwrap();
+      navigate(`/paper/backtests/${run.id}`);
+    } catch (err) {
+      setActionError(formatApiError(err as ApiError));
+    }
+  };
+
+  const startLive = async () => {
+    if (currentVersion === null) return;
+    setActionError(null);
+    try {
+      const run = await dispatch(
+        createLive({
+          strategyVersionId: currentVersion.id,
+          startingBalance: liveBalance,
+          feeBps: liveFeeBps,
+          slippageBps: liveSlippageBps,
+        }),
+      ).unwrap();
+      navigate(`/paper/live/${run.id}`);
+    } catch (err) {
+      setActionError(formatApiError(err as ApiError));
+    }
+  };
+
+  return (
+    <>
+      <PageHeader
+        title={strategy?.name ?? "Strategy builder"}
+        caption="Define indicators and AND/OR entry/exit rules visually — no code. Saving creates a new immutable version; runs pin the version they start from."
+      />
+      <PaperBanner />
+
+      {actionError !== null ? (
+        <Alert severity="error" sx={{ mb: 2 }}>
+          {actionError}
+        </Alert>
+      ) : null}
+
+      <Card>
+        <CardContent>
+          <Stack spacing={2.5}>
+            <Box>
+              <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                Assets (Top-10 candidates)
+              </Typography>
+              <Typography variant="caption" sx={{ color: "text.secondary" }}>
+                Eligibility is checked against the live Top-10 snapshot captured
+                when a run starts.
+              </Typography>
+              <Stack direction="row" sx={{ flexWrap: "wrap", mt: 0.5 }}>
+                {assetOptions.map((symbol) => (
+                  <FormControlLabel
+                    key={symbol}
+                    control={
+                      <Checkbox
+                        checked={definition.assets.includes(symbol)}
+                        onChange={(e) => {
+                          const assets = e.target.checked
+                            ? [...definition.assets, symbol]
+                            : definition.assets.filter((a) => a !== symbol);
+                          setDefinition({ ...definition, assets });
+                        }}
+                        size="small"
+                      />
+                    }
+                    label={symbol}
+                  />
+                ))}
+              </Stack>
+            </Box>
+
+            <TextField
+              select
+              label="Candle interval"
+              value={definition.interval}
+              onChange={(e) =>
+                setDefinition({
+                  ...definition,
+                  interval: e.target.value as PaperCandleInterval,
+                })
+              }
+              size="small"
+              sx={{ maxWidth: 220 }}
+            >
+              <MenuItem value="1h">1 hour</MenuItem>
+              <MenuItem value="1d">1 day</MenuItem>
+            </TextField>
+
+            <IndicatorEditor
+              indicators={definition.indicators}
+              onChange={(indicators) =>
+                setDefinition({ ...definition, indicators })
+              }
+            />
+
+            <RuleGroupEditor
+              title="Entry rules"
+              group={definition.entry}
+              indicators={definition.indicators}
+              onChange={(entry) => setDefinition({ ...definition, entry })}
+            />
+
+            <RuleGroupEditor
+              title="Exit rules"
+              group={definition.exit}
+              indicators={definition.indicators}
+              onChange={(exit) => setDefinition({ ...definition, exit })}
+            />
+
+            {errors.length > 0 ? (
+              <Alert severity="error">
+                <AlertTitle>Fix the definition before saving</AlertTitle>
+                <ul style={{ margin: 0, paddingLeft: "1.25rem" }}>
+                  {errors.map((error, i) => (
+                    <li key={`${error.path}-${error.code}-${i}`}>
+                      {error.path ? `${error.path}: ` : ""}
+                      {error.message}
+                    </li>
+                  ))}
+                </ul>
+              </Alert>
+            ) : null}
+
+            <Stack
+              direction="row"
+              spacing={1.5}
+              sx={{ alignItems: "center", flexWrap: "wrap" }}
+            >
+              <Button
+                variant="contained"
+                disabled={errors.length > 0 || pendingAction !== null}
+                onClick={() => void guard("save", saveVersion)}
+              >
+                Save new version
+              </Button>
+              {currentVersion !== null ? (
+                <Typography variant="body2" sx={{ color: "text.secondary" }}>
+                  Saved as version {currentVersion.versionNo} ·{" "}
+                  {formatTimestamp(currentVersion.createdAt)}
+                </Typography>
+              ) : (
+                <Typography variant="body2" sx={{ color: "text.secondary" }}>
+                  Not saved yet — runs need a saved version first.
+                </Typography>
+              )}
+            </Stack>
+
+            {versions.length > 0 ? (
+              <Stack direction="row" spacing={0.75} sx={{ flexWrap: "wrap" }}>
+                {versions.map((v) => (
+                  <Chip
+                    key={v.id}
+                    label={`v${v.versionNo}`}
+                    size="small"
+                    variant={
+                      currentVersion?.id === v.id ? "filled" : "outlined"
+                    }
+                    color={currentVersion?.id === v.id ? "primary" : "default"}
+                  />
+                ))}
+              </Stack>
+            ) : null}
+          </Stack>
+        </CardContent>
+      </Card>
+
+      <Card sx={{ mt: 2 }}>
+        <CardContent>
+          <Typography variant="h6" component="h2">
+            Backtest
+          </Typography>
+          <Typography variant="body2" sx={{ color: "text.secondary", mt: 0.5 }}>
+            History is limited to the provider&apos;s most recent 720 candles
+            per interval. Results use today&apos;s Top-10 snapshot and carry
+            survivorship bias.
+          </Typography>
+          <Stack
+            direction={{ xs: "column", md: "row" }}
+            spacing={1.5}
+            sx={{ mt: 1.5, flexWrap: "wrap" }}
+            component="form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void guard("backtest", runBacktest);
+            }}
+          >
+            <TextField
+              label="Backtest from"
+              type="datetime-local"
+              value={dateFrom}
+              onChange={(e) => setDateFrom(e.target.value)}
+              size="small"
+              slotProps={{ inputLabel: { shrink: true } }}
+            />
+            <TextField
+              label="Backtest to"
+              type="datetime-local"
+              value={dateTo}
+              onChange={(e) => setDateTo(e.target.value)}
+              size="small"
+              slotProps={{ inputLabel: { shrink: true } }}
+            />
+            <TextField
+              label="Starting balance (USDT)"
+              type="number"
+              value={balance}
+              onChange={(e) =>
+                setBalance((e.target as HTMLInputElement).valueAsNumber)
+              }
+              size="small"
+              sx={{ minWidth: 170 }}
+            />
+            <TextField
+              label="Fee (bps)"
+              type="number"
+              value={feeBps}
+              onChange={(e) =>
+                setFeeBps((e.target as HTMLInputElement).valueAsNumber)
+              }
+              size="small"
+              sx={{ minWidth: 110 }}
+            />
+            <TextField
+              label="Slippage (bps)"
+              type="number"
+              value={slippageBps}
+              onChange={(e) =>
+                setSlippageBps((e.target as HTMLInputElement).valueAsNumber)
+              }
+              size="small"
+              sx={{ minWidth: 130 }}
+            />
+            <Button
+              type="submit"
+              variant="contained"
+              disabled={currentVersion === null || pendingAction !== null}
+            >
+              Run backtest
+            </Button>
+          </Stack>
+        </CardContent>
+      </Card>
+
+      <Card sx={{ mt: 2 }}>
+        <CardContent>
+          <Typography variant="h6" component="h2">
+            Live simulation
+          </Typography>
+          <Typography variant="body2" sx={{ color: "text.secondary", mt: 0.5 }}>
+            Starts evaluating closed candles as they arrive. Missing or stale
+            data pauses the simulation instead of fabricating fills.
+          </Typography>
+          <Stack
+            direction={{ xs: "column", md: "row" }}
+            spacing={1.5}
+            sx={{ mt: 1.5, flexWrap: "wrap" }}
+            component="form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void guard("live", startLive);
+            }}
+          >
+            <TextField
+              label="Live starting balance (USDT)"
+              type="number"
+              value={liveBalance}
+              onChange={(e) =>
+                setLiveBalance((e.target as HTMLInputElement).valueAsNumber)
+              }
+              size="small"
+              sx={{ minWidth: 190 }}
+            />
+            <TextField
+              label="Live fee (bps)"
+              type="number"
+              value={liveFeeBps}
+              onChange={(e) =>
+                setLiveFeeBps((e.target as HTMLInputElement).valueAsNumber)
+              }
+              size="small"
+              sx={{ minWidth: 120 }}
+            />
+            <TextField
+              label="Live slippage (bps)"
+              type="number"
+              value={liveSlippageBps}
+              onChange={(e) =>
+                setLiveSlippageBps((e.target as HTMLInputElement).valueAsNumber)
+              }
+              size="small"
+              sx={{ minWidth: 140 }}
+            />
+            <Button
+              type="submit"
+              variant="contained"
+              disabled={currentVersion === null || pendingAction !== null}
+            >
+              Start live simulation
+            </Button>
+          </Stack>
+        </CardContent>
+      </Card>
+    </>
+  );
+}

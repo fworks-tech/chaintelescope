@@ -6,7 +6,9 @@ import type { NewsItem } from "@chaintelescope/shared";
 import News from "./News.tsx";
 import { formatPublished, hostOf, isHttpUrl } from "../lib/news.ts";
 import { HttpApiError } from "../api/client.js";
+import { authReducer } from "../store/auth/authSlice.js";
 import { newsReducer } from "../store/news/newsSlice.js";
+import { paperReducer } from "../store/paper/paperSlice.js";
 import { scansReducer } from "../store/scans/scansSlice.js";
 import { uploadProgressReducer } from "../store/uploadProgress/uploadProgressSlice.js";
 import { StoreProvider } from "../store/StoreProvider.tsx";
@@ -24,6 +26,8 @@ async function loadMock() {
 function renderNews(strict = false) {
   const store = configureStore({
     reducer: {
+      auth: authReducer,
+      paper: paperReducer,
       news: newsReducer,
       scans: scansReducer,
       uploadProgress: uploadProgressReducer,

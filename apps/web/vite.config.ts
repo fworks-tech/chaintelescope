@@ -23,6 +23,17 @@ export default defineConfig({
         target: "http://localhost:3000",
         changeOrigin: true,
       },
+      "/paper": {
+        target: "http://localhost:3000",
+        changeOrigin: true,
+        // `/paper` is both an SPA route and the API prefix: document
+        // requests (refresh/deep link) must serve the app, JSON calls proxy.
+        bypass(req) {
+          return req.headers.accept?.includes("text/html")
+            ? "/index.html"
+            : undefined;
+        },
+      },
     },
   },
 });
