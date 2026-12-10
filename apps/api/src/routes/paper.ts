@@ -653,7 +653,9 @@ export const paperPlugin: Plugin<PaperRouteOptions> = {
           nextCursor:
             rows.length > query.limit && last !== undefined
               ? encodeCursor({
-                  createdAt: last.created_at.toISOString(),
+                  createdAt: (
+                    last.decided_candle ?? last.created_at
+                  ).toISOString(),
                   id: last.id,
                 })
               : null,
@@ -694,7 +696,7 @@ export const paperPlugin: Plugin<PaperRouteOptions> = {
           nextCursor:
             rows.length > query.limit && last !== undefined
               ? encodeCursor({
-                  createdAt: last.filled_at.toISOString(),
+                  createdAt: last.candle_ts.toISOString(),
                   id: last.id,
                 })
               : null,

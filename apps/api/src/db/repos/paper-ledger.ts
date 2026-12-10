@@ -395,8 +395,10 @@ export class PaperLedgerRepo {
   }
 
   /**
-   * Página keyset de ordens por `(created_at, id)` crescente — mesma
-   * paginação dos scans, sem perder linhas com o mesmo instante.
+   * Página keyset de ordens por `(decided_candle, id)` crescente. A chave usa
+   * o candle decidido (precisão de ms exata no cursor) em vez de `created_at`:
+   * o `timestamptz` guarda microssegundos que o `Date` do cursor perde, e a
+   * última linha voltaria repetida na página seguinte.
    *
    * @param {string} ownerId - Dono do run.
    * @param {string} runId - UUID do run.
@@ -419,20 +421,20 @@ export class PaperLedgerRepo {
       const at = new Date(cursor.createdAt);
       query = query.where((eb) =>
         eb.or([
-          eb("o.created_at", ">", at),
-          eb.and([eb("o.created_at", "=", at), eb("o.id", ">", cursor.id)]),
+          eb("o.decided_candle", ">", at),
+          eb.and([eb("o.decided_candle", "=", at), eb("o.id", ">", cursor.id)]),
         ]),
       );
     }
     return query
-      .orderBy("o.created_at", "asc")
+      .orderBy("o.decided_candle", "asc")
       .orderBy("o.id", "asc")
       .limit(limit)
       .execute();
   }
 
   /**
-   * Página keyset de fills por `(filled_at, id)` crescente, com o lado da
+   * Página keyset de fills por `(candle_ts, id)` crescente, com o lado da
    * ordem. Mesma paginação de `ordersPage`.
    *
    * @param {string} ownerId - Dono do run.
@@ -458,13 +460,13 @@ export class PaperLedgerRepo {
       const at = new Date(cursor.createdAt);
       query = query.where((eb) =>
         eb.or([
-          eb("f.filled_at", ">", at),
-          eb.and([eb("f.filled_at", "=", at), eb("f.id", ">", cursor.id)]),
+          eb("f.candle_ts", ">", at),
+          eb.and([eb("f.candle_ts", "=", at), eb("f.id", ">", cursor.id)]),
         ]),
       );
     }
     return query
-      .orderBy("f.filled_at", "asc")
+      .orderBy("f.candle_ts", "asc")
       .orderBy("f.id", "asc")
       .limit(limit)
       .execute();

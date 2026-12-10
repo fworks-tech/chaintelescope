@@ -336,12 +336,32 @@ describe.skipIf(!DATABASE_URL)("paper routes", () => {
       headers: asAlice(),
     });
     const fillBody = JSON.parse(fills.payload) as {
-      items: { side: string; fee: number }[];
+      items: { id: string; side: string; fee: number }[];
       nextCursor: string | null;
     };
     expect(fillBody.items.length).toBeGreaterThan(0);
     expect(fillBody.items[0]!.side).toBe("buy");
     expect(fillBody.nextCursor).toBeNull();
+
+    const fillPage1 = await server.inject({
+      method: "GET",
+      url: `/paper/backtests/${run.id}/fills?limit=1`,
+      headers: asAlice(),
+    });
+    const fills1 = JSON.parse(fillPage1.payload) as {
+      items: { id: string }[];
+      nextCursor: string | null;
+    };
+    expect(fills1.nextCursor).not.toBeNull();
+    const fillPage2 = await server.inject({
+      method: "GET",
+      url: `/paper/backtests/${run.id}/fills?limit=1&cursor=${fills1.nextCursor}`,
+      headers: asAlice(),
+    });
+    const fills2 = JSON.parse(fillPage2.payload) as {
+      items: { id: string }[];
+    };
+    expect(fills2.items[0]!.id).not.toBe(fills1.items[0]!.id);
 
     const badCursor = await server.inject({
       method: "GET",
