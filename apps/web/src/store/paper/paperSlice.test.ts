@@ -185,7 +185,7 @@ async function makeAuthedStore() {
 }
 
 beforeEach(() => {
-  vi.clearAllMocks();
+  vi.resetAllMocks();
 });
 
 describe("paper store", () => {
@@ -329,8 +329,12 @@ describe("paper store", () => {
     });
     const store = await makeAuthedStore();
 
-    await store.dispatch(createStrategy({ name: "Trend", description: "" }));
+    const result = await store.dispatch(
+      createStrategy({ name: "Trend", description: "" }),
+    );
 
+    expect(refreshSession).toHaveBeenCalledOnce();
+    expect(createStrategy.rejected.match(result)).toBe(true);
     expect(createPaperStrategy).toHaveBeenCalledOnce();
   });
 
