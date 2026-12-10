@@ -83,8 +83,17 @@ function candle(at: number, price: number): PaperCandle {
   };
 }
 
+/** Janela completa do seed: 719 candles horários terminando antes de `end`. */
+function seedWindow(endExclusive = T0, price = 20): PaperCandle[] {
+  return Array.from({ length: 719 }, (_, i) =>
+    candle(endExclusive - (719 - i) * HOUR, price),
+  );
+}
+
 class FakeLiveMarket {
   candles: PaperCandle[] = [];
+  candlesFor: Record<string, PaperCandle[]> | null = null;
+  universe: PaperUniverseSnapshot = FAKE_UNIVERSE;
   fail = false;
   delayMs = 0;
   fetchEntered = 0;
@@ -94,6 +103,8 @@ class FakeLiveMarket {
 
   reset(): void {
     this.candles = [];
+    this.candlesFor = null;
+    this.universe = FAKE_UNIVERSE;
     this.fail = false;
     this.delayMs = 0;
     this.fetchEntered = 0;
@@ -116,7 +127,7 @@ class FakeLiveMarket {
   }
 
   async captureUniverse(): Promise<PaperUniverseSnapshot> {
-    return FAKE_UNIVERSE;
+    return this.universe;
   }
 
   async fetchCandles(
@@ -139,10 +150,11 @@ class FakeLiveMarket {
       until: until.toISOString(),
     });
     const step = interval === "1h" ? HOUR : 86_400_000;
+    const source = this.candlesFor?.[symbol.toUpperCase()] ?? this.candles;
     return {
       asset: symbol.toUpperCase(),
       interval,
-      candles: this.candles.filter((c) => {
+      candles: source.filter((c) => {
         const at = Date.parse(c.timestamp);
         return at >= since.getTime() && at + step <= until.getTime();
       }),
@@ -214,7 +226,10 @@ describe.skipIf(!DATABASE_URL)("paper live runner", () => {
     await handle.destroy();
   });
 
-  async function createLive(payloadExtra: Record<string, unknown> = {}) {
+  async function createLive(
+    payloadExtra: Record<string, unknown> = {},
+    definition: PaperStrategyDefinition = DEFINITION,
+  ) {
     const strategy = await server.inject({
       method: "POST",
       url: "/paper/strategies",
@@ -226,7 +241,7 @@ describe.skipIf(!DATABASE_URL)("paper live runner", () => {
     const version = await server.inject({
       method: "POST",
       url: `/paper/strategies/${strategyId}/versions`,
-      payload: { definition: DEFINITION },
+      payload: { definition },
       headers: asAlice(),
     });
     expect(version.statusCode).toBe(201);
@@ -248,9 +263,7 @@ describe.skipIf(!DATABASE_URL)("paper live runner", () => {
 
   /** Store com 48 candles de seed antes de T0 + run criado e `running`. */
   async function seededRun(): Promise<string> {
-    market.candles = Array.from({ length: 48 }, (_, i) =>
-      candle(T0 - (48 - i) * HOUR, 20),
-    );
+    market.candles = seedWindow();
     const { created } = await createLive();
     expect(created.statusCode).toBe(201);
     const runId = (JSON.parse(created.payload) as { id: string }).id;
@@ -574,7 +587,7 @@ describe.skipIf(!DATABASE_URL)("paper live runner", () => {
       "UPDATE paper_runs SET created_at = $1 WHERE id = $2",
       [iso(T0), runId],
     );
-    market.candles = [candle(T0 - 2 * HOUR, 20), candle(T0 - HOUR, 20)];
+    market.candles = seedWindow();
     nowMs = T0 + 30 * 60_000;
     const outcome = await runner("worker-a").tickRun(runId);
     expect(outcome.status).toBe("processed");
@@ -591,7 +604,7 @@ describe.skipIf(!DATABASE_URL)("paper live runner", () => {
       "UPDATE paper_runs SET created_at = $1 WHERE id = $2",
       [iso(T0 - 30 * 60_000), runId],
     );
-    market.candles = [candle(T0 - 3 * HOUR, 100), candle(T0 - HOUR, 1)];
+    market.candles = seedWindow().filter((_, i) => i !== 1);
     const outcome = await runner("worker-a").tickRun(runId);
     expect(outcome).toMatchObject({
       status: "paused",
@@ -679,23 +692,108 @@ describe.skipIf(!DATABASE_URL)("paper live runner", () => {
   });
 
   test("tickAll pages past the first ten running runs", async () => {
-    market.candles = Array.from({ length: 48 }, (_, i) =>
-      candle(T0 - (48 - i) * HOUR, 20),
-    );
+    market.candles = seedWindow();
     const runIds: string[] = [];
     for (let i = 0; i < 11; i++) {
       const { created } = await createLive();
       expect(created.statusCode).toBe(201);
       runIds.push((JSON.parse(created.payload) as { id: string }).id);
     }
-    await handle.pool.query("UPDATE paper_runs SET created_at = $1", [
-      iso(T0 - 30 * 60_000),
-    ]);
-    const outcomes = await runner("worker-a").tickAll();
+    // created_at com microssegundos distintos por linha: o cursor keyset
+    // precisa carregar a precisão do Postgres, senão a fronteira repete.
+    await handle.pool.query(
+      `UPDATE paper_runs r
+         SET created_at = '2026-01-01T00:00:00.123456+00'::timestamptz
+                          + sub.rn * interval '1 microsecond'
+         FROM (SELECT id, row_number() OVER (ORDER BY id) AS rn
+                 FROM paper_runs) sub
+        WHERE sub.id = r.id`,
+    );
+    const outcomes = await runner("worker-a").tickAll(2);
     expect(outcomes).toHaveLength(11);
     expect(outcomes.every((o) => o.status === "processed")).toBe(true);
     for (const runId of runIds) {
       expect(await ledger().latestCheckpoint(aliceId, runId)).toBeDefined();
     }
+  });
+
+  test("commits only the common candle prefix across assets", async () => {
+    market.universe = {
+      ...FAKE_UNIVERSE,
+      ranking: [
+        ...FAKE_UNIVERSE.ranking,
+        {
+          rank: 2,
+          symbol: "ETH",
+          coinGeckoId: "ethereum",
+          marketCapUsd: 500_000,
+        },
+      ],
+      assets: [
+        ...FAKE_UNIVERSE.assets,
+        {
+          rank: 2,
+          symbol: "ETH",
+          coinGeckoId: "ethereum",
+          krakenPair: "XETHZUSDT",
+        },
+      ],
+    };
+    const definition: PaperStrategyDefinition = {
+      ...DEFINITION,
+      assets: ["ETH", "BTC"],
+      indicators: [],
+    };
+    const { created } = await createLive({}, definition);
+    expect(created.statusCode).toBe(201);
+    const runId = (JSON.parse(created.payload) as { id: string }).id;
+    await handle.pool.query(
+      "UPDATE paper_runs SET created_at = $1 WHERE id = $2",
+      [iso(T0 - 30 * 60_000), runId],
+    );
+
+    const at = (h: number, price: number): PaperCandle =>
+      candle(T0 + h * HOUR, price);
+    market.candlesFor = {
+      ETH: [...seedWindow(), at(0, 20), at(1, 20), at(2, 10)],
+      BTC: [...seedWindow(), at(0, 20), at(1, 10), at(2, 20), at(3, 20)],
+    };
+    nowMs = T0 + 4 * HOUR;
+
+    const first = await runner("worker-a").tickRun(runId);
+    expect(first).toMatchObject({
+      status: "processed",
+      processedThrough: iso(T0 + 2 * HOUR),
+    });
+    const firstFills = await ledger().fillsByRun(aliceId, runId);
+    expect(firstFills).toHaveLength(3);
+    expect(
+      firstFills.map((f) => Number(f.quantity)).sort((a, b) => a - b),
+    ).toEqual([25, 50, 50]);
+    expect(Number((await ledger().portfolioByRun(aliceId, runId))?.cash)).toBe(
+      1000,
+    );
+
+    // O candle ETH de t3 chega: completa a fronteira e o replay prossegue
+    // sem reescrever as quantidades já persistidas.
+    market.candlesFor.ETH!.push(at(3, 10));
+    const second = await runner("worker-a").tickRun(runId);
+    expect(second).toMatchObject({
+      status: "processed",
+      processedThrough: iso(T0 + 3 * HOUR),
+    });
+    const fills = await ledger().fillsByRun(aliceId, runId);
+    expect(fills).toHaveLength(5);
+    expect(Number((await ledger().portfolioByRun(aliceId, runId))?.cash)).toBe(
+      750,
+    );
+    const holdings = await ledger().holdingsByRun(aliceId, runId);
+    expect(
+      Object.fromEntries(
+        holdings
+          .filter((h) => Number(h.quantity) > 0)
+          .map((h) => [h.asset, Number(h.quantity)]),
+      ),
+    ).toEqual({ BTC: 25 });
   });
 });

@@ -15,7 +15,7 @@ import type {
   PaperUniverseSnapshot,
 } from "@chaintelescope/shared";
 import { validatePaperStrategyDefinition } from "@chaintelescope/shared";
-import type { Kysely } from "kysely";
+import type { Kysely, Transaction } from "kysely";
 import { PaperLedgerRepo } from "../db/repos/paper-ledger.js";
 import { PaperRunsRepo } from "../db/repos/paper-runs.js";
 import { PaperStrategiesRepo } from "../db/repos/paper-strategies.js";
@@ -107,6 +107,8 @@ export class PaperLiveRunner {
   readonly #onError: ((error: unknown) => void) | undefined;
   #timer: ReturnType<typeof setInterval> | undefined;
   #current: Promise<void> | undefined;
+  /** Ticks imediatos (create/resume) também drenam no shutdown. */
+  readonly #inFlight = new Set<Promise<PaperLiveTickOutcome>>();
 
   constructor(deps: PaperLiveRunnerDeps) {
     this.#db = deps.db;
@@ -133,13 +135,18 @@ export class PaperLiveRunner {
     await this.#poll();
   }
 
-  /** Para de pollar e aguarda o tick em voo, se houver. */
+  /**
+   * Para de pollar e aguarda poll e ticks imediatos em voo: sair sem drenar
+   * o tick do create/resume deixaria o run reclamado até o lease vencer,
+   * depois do teardown do banco.
+   */
   async stop(): Promise<void> {
     if (this.#timer !== undefined) {
       clearInterval(this.#timer);
       this.#timer = undefined;
     }
     await this.#current?.catch(() => undefined);
+    await Promise.allSettled([...this.#inFlight]);
   }
 
   async #poll(): Promise<void> {
@@ -168,7 +175,7 @@ export class PaperLiveRunner {
    */
   async tickAll(pageSize = 10): Promise<PaperLiveTickOutcome[]> {
     const outcomes: PaperLiveTickOutcome[] = [];
-    let after: { createdAt: Date; id: string } | undefined;
+    let after: { createdAtText: string; id: string } | undefined;
     for (;;) {
       const runs = await new PaperRunsRepo(this.#db).listActiveLiveRuns(
         pageSize,
@@ -179,7 +186,7 @@ export class PaperLiveRunner {
         outcomes.push(await this.tickRun(run.id));
       }
       const last = runs.at(-1)!;
-      after = { createdAt: last.created_at, id: last.id };
+      after = { createdAtText: last.created_at_text, id: last.id };
       if (runs.length < pageSize) break;
     }
     return outcomes;
@@ -202,6 +209,23 @@ export class PaperLiveRunner {
   }
 
   /**
+   * Tick imediato rastreado: `stop()` aguarda a conclusão mesmo dos ticks
+   * disparados por create/resume, que não passam pelo poller.
+   *
+   * @param {string} runId - UUID do run live.
+   * @returns {Promise<PaperLiveTickOutcome>} O desfecho do tick.
+   */
+  async tickRun(runId: string): Promise<PaperLiveTickOutcome> {
+    const task = this.#tickRun(runId);
+    this.#inFlight.add(task);
+    try {
+      return await task;
+    } finally {
+      this.#inFlight.delete(task);
+    }
+  }
+
+  /**
    * Processa um run se este worker vencer o claim. Falha de provedor ou dado
    * stale pausa o run (sem checkpoint novo); qualquer outro erro também
    * pausa visível em vez de derrubar o poller — o ledger/checkpoint ficam
@@ -210,7 +234,7 @@ export class PaperLiveRunner {
    * @param {string} runId - UUID do run live.
    * @returns {Promise<PaperLiveTickOutcome>} O desfecho do tick.
    */
-  async tickRun(runId: string): Promise<PaperLiveTickOutcome> {
+  async #tickRun(runId: string): Promise<PaperLiveTickOutcome> {
     const runs = new PaperRunsRepo(this.#db);
     // Claim token único por tick (não workerId): pause+resume durante o
     // fetch deixa o tick antigo sem claim — seu guard transacional descarta
@@ -282,6 +306,21 @@ export class PaperLiveRunner {
       ? Date.parse(state.evaluateFrom)
       : Math.ceil(run.created_at.getTime() / step) * step;
 
+    // Guarda transacional do claim: lock da linha do run confere status e
+    // token deste tick. Pause/stop serializa antes ou depois do tick —
+    // nunca no meio; sem o claim, a escrita inteira é descartada.
+    const assertClaimed = async (tx: Transaction<DB>): Promise<void> => {
+      const locked = await tx
+        .selectFrom("paper_runs")
+        .selectAll()
+        .where("id", "=", run.id)
+        .where("status", "=", "running")
+        .where("claim_owner", "=", claimToken)
+        .forUpdate()
+        .executeTakeFirst();
+      if (locked === undefined) throw new DiscardedTick();
+    };
+
     const merged = new Map<string, PaperCandle[]>();
     let newCandles = 0;
     for (const asset of assets) {
@@ -331,15 +370,29 @@ export class PaperLiveRunner {
       const candles = [...byTimestamp.values()].sort(
         (a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp),
       );
+      // Política do seed (ADR-0014): cobertura completa desde o início da
+      // janela pedida. Série que começa depois disso é história truncada
+      // (ativo sem 719h de pregão ou provedor que amostrou tarde) — pausar
+      // visível em vez de aquecer indicador recursivo sobre um começo que
+      // os ticks seguintes nunca vão buscar de novo.
+      if (
+        previousLastMs === undefined &&
+        candles[0] !== undefined &&
+        Date.parse(candles[0].timestamp) !== sinceMs
+      ) {
+        throw new PauseTick("stale_market_data");
+      }
       merged.set(asset, candles);
       newCandles += candles.length - previous.length;
     }
 
+    const latestByAsset = new Map<string, number>();
     for (const asset of assets) {
       const candles = merged.get(asset)!;
       const latest = candles.at(-1);
       if (latest === undefined) throw new PauseTick("stale_market_data");
       const latestMs = Date.parse(latest.timestamp);
+      latestByAsset.set(asset, latestMs);
       // Continuidade da série inteira, warmup incluído: indicador recursivo
       // (EMA/RSI) sobre história com slot faltante no meio é outro número.
       for (let i = 1; i < candles.length; i++) {
@@ -364,8 +417,18 @@ export class PaperLiveRunner {
       }
     }
 
+    // Fronteira comum: o replay só enxerga até o candle mais antigo entre
+    // os ativos. Um ativo atrasado um slot não pode deixar o outro
+    // persistir fill calculado sem o candle que, ao chegar, reescreve a
+    // sequência de caixa e a quantidade desse fill. Candles além da
+    // fronteira ficam no checkpoint para o próximo tick.
+    const commonLatestMs = Math.min(...latestByAsset.values());
+
     if (state !== undefined && newCandles <= 0) {
-      await ledger.touchMarketData(owner, run.id, tickNow);
+      await withTx(this.#db, async (tx) => {
+        await assertClaimed(tx);
+        await new PaperLedgerRepo(tx).touchMarketData(owner, run.id, tickNow);
+      });
       return { status: "no_new_candles", runId: run.id };
     }
 
@@ -377,7 +440,9 @@ export class PaperLiveRunner {
       series: assets.map((asset) => ({
         asset,
         interval: definition.interval,
-        candles: merged.get(asset)!,
+        candles: merged
+          .get(asset)!
+          .filter((c) => Date.parse(c.timestamp) <= commonLatestMs),
         gaps: [],
         stale: false,
       })),
@@ -399,17 +464,7 @@ export class PaperLiveRunner {
     const seq = (checkpoint?.seq ?? -1) + 1;
 
     await withTx(this.#db, async (tx) => {
-      // Lock da linha: pause/stop do dono serializa antes ou depois deste
-      // tick — nunca no meio. Sem claim nosso, o lixo é descartado inteiro.
-      const locked = await tx
-        .selectFrom("paper_runs")
-        .selectAll()
-        .where("id", "=", run.id)
-        .where("status", "=", "running")
-        .where("claim_owner", "=", claimToken)
-        .forUpdate()
-        .executeTakeFirst();
-      if (locked === undefined) throw new DiscardedTick();
+      await assertClaimed(tx);
 
       const txLedger = new PaperLedgerRepo(tx);
       const fillByOrder = new Map(result.fills.map((f) => [f.orderId, f]));
@@ -458,14 +513,10 @@ export class PaperLiveRunner {
       await txLedger.touchMarketData(owner, run.id, tickNow);
     });
 
-    const processedThrough = assets
-      .map((a) => merged.get(a)!.at(-1)!.timestamp)
-      .sort()
-      .at(-1);
     return {
       status: "processed",
       runId: run.id,
-      processedThrough: processedThrough ?? null,
+      processedThrough: new Date(commonLatestMs).toISOString(),
       newCandles,
     };
   }

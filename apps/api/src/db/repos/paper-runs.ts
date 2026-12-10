@@ -143,36 +143,35 @@ export class PaperRunsRepo {
    * claim exclusivo abaixo é o que impede dois workers no mesmo run.
    *
    * @param {number} limit - Máximo de runs devolvidos.
-   * @param {{ createdAt: Date; id: string }} [after] - Cursor keyset da
-   *   página anterior: sem ele, ticks bem-sucedidos (que não mudam estado
-   *   nem ordem) fazem o poller reprocessar sempre os mesmos dez runs.
+   * @param {{ createdAtText: string; id: string }} [after] - Cursor keyset
+   *   da página anterior: sem ele, ticks bem-sucedidos (que não mudam
+   *   estado nem ordem) fazem o poller reprocessar sempre os mesmos dez
+   *   runs. O instante viaja como texto do Postgres (`created_at::text`)
+   *   porque `now()` tem microssegundos que um `Date` JS perde — com a
+   *   precisão truncada, a linha de fronteira passava `> cursor` de novo e
+   *   as páginas a repetiam (laço sem fim com página de tamanho 1).
    * @returns {Promise<PaperRunRow[]>} Os runs ativos elegíveis a tick.
    */
   listActiveLiveRuns(
     limit = 10,
-    after?: { createdAt: Date; id: string },
-  ): Promise<PaperRunRow[]> {
+    after?: { createdAtText: string; id: string },
+  ): Promise<(PaperRunRow & { created_at_text: string })[]> {
     let query = this.db
       .selectFrom("paper_runs")
       .selectAll()
+      .select(sql<string>`created_at::text`.as("created_at_text"))
       .where("kind", "=", "live")
       .where("status", "=", "running");
     if (after !== undefined) {
-      query = query.where((eb) =>
-        eb.or([
-          eb("created_at", ">", after.createdAt),
-          eb.and([
-            eb("created_at", "=", after.createdAt),
-            eb("id", ">", after.id),
-          ]),
-        ]),
+      query = query.where(
+        sql<boolean>`(created_at, id) > (${after.createdAtText}::timestamptz, ${after.id}::uuid)`,
       );
     }
     return query
       .orderBy("created_at", "asc")
       .orderBy("id", "asc")
       .limit(limit)
-      .execute() as Promise<PaperRunRow[]>;
+      .execute() as Promise<(PaperRunRow & { created_at_text: string })[]>;
   }
 
   /**

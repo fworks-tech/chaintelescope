@@ -34,7 +34,15 @@ Candles at or before the checkpoint's per-asset cursor are ignored on merge:
 closed-candle history is immutable once processed. `evaluateFrom` is the
 first candle start at or after run creation; seed candles fetched at the
 first tick only warm up indicators — no signal, order or equity point exists
-before it.
+before it. The seed tick requires complete coverage from the start of the
+requested warmup window: a series that begins later is truncated history
+(the provider sampled late, or the asset has no such history), and the tick
+pauses with `stale_market_data` instead of warming recursive indicators on
+a beginning later ticks will never re-fetch. Each tick commits only the
+common prefix across assets (up to the oldest per-asset latest candle):
+candles beyond the frontier stay in the checkpoint unreplayed, because a
+late candle for one asset changes the cash sequence — and therefore the
+quantity — of fills the other asset already persisted past that point.
 
 Shortcut: the checkpoint stores every candle since inception (1h candles are
 ~9k rows/asset/year in JSONB, acceptable for the private MVP). When a run's
