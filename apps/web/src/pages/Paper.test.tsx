@@ -242,6 +242,22 @@ describe("Paper hub", () => {
     );
   });
 
+  it("shows a create error when the API rejects the strategy", async () => {
+    const mocks = await mockReady();
+    mocks.createPaperStrategy.mockRejectedValueOnce(
+      new HttpApiError(409, "name exists", "duplicate_name"),
+    );
+    renderPaper();
+    await screen.findByRole("link", { name: "Trend" });
+
+    fireEvent.change(screen.getByLabelText(/Strategy name/), {
+      target: { value: "New" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Create strategy" }));
+
+    expect(await screen.findByText(/name exists/)).toBeInTheDocument();
+  });
+
   it("shows the error state and recovers through Try again", async () => {
     const mocks = await loadMocks();
     mocks.listPaperStrategies
