@@ -15,6 +15,7 @@ import {
 } from "vitest";
 import { signAccessToken } from "../src/auth/tokens.js";
 import { AuthRepo } from "../src/db/repos/auth.js";
+import { PaperRunsRepo } from "../src/db/repos/paper-runs.js";
 import { migrate } from "../src/db/migrate.js";
 import { fakePaperMarketData } from "./helpers/paper-market.js";
 import { makeDb } from "./helpers/db.js";
@@ -249,6 +250,19 @@ describe.skipIf(!DATABASE_URL)("paper routes", () => {
       ),
     ).toBe(true);
 
+    const oversized = await server.inject({
+      method: "POST",
+      url: `/paper/strategies/${strategy.id}/versions`,
+      payload: {
+        definition: { ...DEFINITION, padding: "x".repeat(70_000) },
+      },
+      headers: asAlice(),
+    });
+    expect(oversized.statusCode).toBe(422);
+    expect(
+      (JSON.parse(oversized.payload) as ErrorBody).details?.[0]?.type,
+    ).toBe("definition_too_large");
+
     const list = await server.inject({
       method: "GET",
       url: `/paper/strategies/${strategy.id}/versions`,
@@ -257,6 +271,29 @@ describe.skipIf(!DATABASE_URL)("paper routes", () => {
     expect(
       (JSON.parse(list.payload) as { items: unknown[] }).items,
     ).toHaveLength(2);
+
+    const page1 = await server.inject({
+      method: "GET",
+      url: `/paper/strategies/${strategy.id}/versions?limit=1`,
+      headers: asAlice(),
+    });
+    const versions1 = JSON.parse(page1.payload) as {
+      items: { versionNo: number }[];
+      nextCursor: string | null;
+    };
+    expect(versions1.items).toHaveLength(1);
+    expect(versions1.nextCursor).not.toBeNull();
+    const page2 = await server.inject({
+      method: "GET",
+      url: `/paper/strategies/${strategy.id}/versions?limit=1&cursor=${versions1.nextCursor}`,
+      headers: asAlice(),
+    });
+    const versions2 = JSON.parse(page2.payload) as {
+      items: { versionNo: number }[];
+    };
+    expect(versions2.items[0]!.versionNo).toBe(
+      versions1.items[0]!.versionNo + 1,
+    );
 
     const bobVersion = await server.inject({
       method: "POST",
@@ -271,14 +308,16 @@ describe.skipIf(!DATABASE_URL)("paper routes", () => {
     const strategy = await createStrategy();
     const version = await createVersion(strategy.id);
 
+    const dispatch = {
+      strategyVersionId: version.id,
+      dateFrom: "2026-01-01T00:00:00.000Z",
+      dateTo: "2026-01-03T00:00:00.000Z",
+      idempotencyKey: "submit-1",
+    };
     const submitted = await server.inject({
       method: "POST",
       url: "/paper/backtests",
-      payload: {
-        strategyVersionId: version.id,
-        dateFrom: "2026-01-01T00:00:00.000Z",
-        dateTo: "2026-01-03T00:00:00.000Z",
-      },
+      payload: dispatch,
       headers: asAlice(),
     });
     expect(submitted.statusCode).toBe(201);
@@ -306,6 +345,24 @@ describe.skipIf(!DATABASE_URL)("paper routes", () => {
     expect(run.metrics!.winRate).toBe(0);
     expect(run.equityCurve).toHaveLength(48);
     expect(run.universe.assets[0]!.symbol).toBe("BTC");
+
+    // Retry com a mesma chave: mesmo run, sem reexecutar.
+    const replay = await server.inject({
+      method: "POST",
+      url: "/paper/backtests",
+      payload: dispatch,
+      headers: asAlice(),
+    });
+    expect(replay.statusCode).toBe(200);
+    expect((JSON.parse(replay.payload) as { id: string }).id).toBe(run.id);
+    const runsList = await server.inject({
+      method: "GET",
+      url: "/paper/backtests?status=completed",
+      headers: asAlice(),
+    });
+    expect(
+      (JSON.parse(runsList.payload) as { items: unknown[] }).items,
+    ).toHaveLength(1);
 
     const detail = await server.inject({
       method: "GET",
@@ -469,5 +526,36 @@ describe.skipIf(!DATABASE_URL)("paper routes", () => {
     expect(items).toHaveLength(1);
     expect(items[0]!.failureReason).toBe("market_data_unavailable");
     expect(aliceId).toBeTruthy();
+  });
+
+  test("boot reconciliation fails orphaned backtests", async () => {
+    const strategy = await createStrategy("Orphan");
+    const version = await createVersion(strategy.id);
+    const runs = new PaperRunsRepo(handle.db);
+    const orphan = await runs.create(aliceId, {
+      strategyVersionId: version.id,
+      kind: "backtest",
+      interval: "1h",
+      dateFrom: "2026-01-01T00:00:00.000Z",
+      dateTo: "2026-01-02T00:00:00.000Z",
+      startingBalance: 1000,
+      feeBps: 40,
+      slippageBps: 10,
+      universe: {},
+    });
+    await runs.transition(aliceId, orphan.id, "pending", "running");
+
+    const rebooted = await buildServer(undefined, {
+      rateLimit: { enabled: false },
+      paper: { marketData: fakePaperMarketData() },
+    });
+    await rebooted.initialize();
+    try {
+      const after = await runs.byId(aliceId, orphan.id);
+      expect(after?.status).toBe("failed");
+      expect(after?.failure_reason).toBe("startup_reconciliation");
+    } finally {
+      await rebooted.stop({ timeout: 1_000 });
+    }
   });
 });

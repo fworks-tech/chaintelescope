@@ -104,6 +104,42 @@ export class PaperRunsRepo {
 
   /**
    * @param {string} ownerId - Dono do run.
+   * @param {string} key - Chave de idempotência do submit.
+   * @returns {Promise<PaperRunRow | undefined>} O run já criado com a chave.
+   */
+  byIdempotencyKey(ownerId: string, key: string) {
+    return this.db
+      .selectFrom("paper_runs")
+      .selectAll()
+      .where("owner_id", "=", ownerId)
+      .where("idempotency_key", "=", key)
+      .executeTakeFirst();
+  }
+
+  /**
+   * Reconciliação de boot: backtest roda síncrono na requisição, então
+   * `pending`/`running` no boot é órfão de processo morto — ninguém retoma.
+   * (Um segundo processo repetiria o gesto, como o daemon de scans.)
+   *
+   * @param {string} reason - `failure_reason` gravado.
+   * @returns {Promise<number>} Quantas linhas foram encerradas.
+   */
+  async failOrphanedBacktests(reason: string): Promise<number> {
+    const result = await this.db
+      .updateTable("paper_runs")
+      .set({
+        status: "failed",
+        failure_reason: reason,
+        finished_at: new Date(),
+      })
+      .where("kind", "=", "backtest")
+      .where("status", "in", ["pending", "running"])
+      .executeTakeFirst();
+    return Number(result.numUpdatedRows);
+  }
+
+  /**
+   * @param {string} ownerId - Dono do run.
    * @param {string} id - UUID do run.
    * @returns {Promise<PaperRunRow | undefined>} O run, se for do dono.
    */

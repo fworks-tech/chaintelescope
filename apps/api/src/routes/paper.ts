@@ -67,6 +67,9 @@ export interface PaperRouteOptions {
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const INTERVAL_MS = { "1h": 3_600_000, "1d": 86_400_000 } as const;
 const MAX_CANDLES = 720;
+// Definição válida fica em poucos KB; o teto corta padding estratégico
+// que a validação semântica ignora mas o JSONB persistiria.
+const MAX_DEFINITION_BYTES = 64 * 1024;
 
 function ownerId(request: Request): string {
   const credentials = request.auth.credentials as { user?: unknown };
@@ -219,6 +222,28 @@ export const paperPlugin: Plugin<PaperRouteOptions> = {
     const market =
       options.marketData ?? new KrakenPaperMarketData(fetch, () => new Date());
 
+    // Backtest é síncrono na requisição: `pending`/`running` sobreviventes
+    // ao boot são órfãos de um processo morto. Falha de banco aqui não pode
+    // derrubar o boot (testes sobem sem Postgres) — só loga.
+    server.ext("onPreStart", async () => {
+      try {
+        const reconciled = await new PaperRunsRepo(
+          server.db,
+        ).failOrphanedBacktests("startup_reconciliation");
+        if (reconciled > 0) {
+          server.log(
+            ["paper", "startup"],
+            `reconciled ${reconciled} orphaned backtest(s)`,
+          );
+        }
+      } catch (error) {
+        server.log(["error", "paper"], {
+          message:
+            error instanceof Error ? error.message : "reconciliation failed",
+        });
+      }
+    });
+
     server.route({
       method: "POST",
       path: "/paper/strategies",
@@ -350,6 +375,11 @@ export const paperPlugin: Plugin<PaperRouteOptions> = {
           throw new NotFoundError("strategy_not_found", "Strategy not found");
         }
         const payload = request.payload as CreatePaperStrategyVersionPayload;
+        if (JSON.stringify(payload.definition).length > MAX_DEFINITION_BYTES) {
+          throw new ValidationError("Strategy definition too large", [
+            { path: "definition", type: "definition_too_large" },
+          ]);
+        }
         const errors = validatePaperStrategyDefinition(payload.definition);
         if (errors.length > 0) {
           throw new ValidationError(
@@ -377,17 +407,51 @@ export const paperPlugin: Plugin<PaperRouteOptions> = {
     server.route({
       method: "GET",
       path: "/paper/strategies/{id}/versions",
-      options: { auth: "jwt", tags: ["paper"] },
+      options: {
+        auth: "jwt",
+        tags: ["paper"],
+        validate: { query: ListPaperLedgerQuerySchema },
+      },
       handler: async (request) => {
+        const owner = ownerId(request);
         const strategies = new PaperStrategiesRepo(request.server.db);
         const strategyId = paramId(request, "strategy_not_found");
-        if (
-          (await strategies.byId(ownerId(request), strategyId)) === undefined
-        ) {
+        if ((await strategies.byId(owner, strategyId)) === undefined) {
           throw new NotFoundError("strategy_not_found", "Strategy not found");
         }
-        const rows = await strategies.versions(ownerId(request), strategyId);
-        return { items: rows.map(toVersionDto) };
+        const query = request.query as unknown as ListPaperLedgerQuery;
+        let after: number | undefined;
+        if (query.cursor !== undefined) {
+          try {
+            const parsed = JSON.parse(
+              Buffer.from(query.cursor, "base64url").toString("utf8"),
+            ) as { v?: unknown };
+            if (typeof parsed.v !== "number" || !Number.isInteger(parsed.v)) {
+              throw new Error("invalid cursor");
+            }
+            after = parsed.v;
+          } catch {
+            throw new BadRequestError("invalid_cursor", "Invalid cursor");
+          }
+        }
+        const rows = await strategies.versionsPage(
+          owner,
+          strategyId,
+          query.limit + 1,
+          after,
+        );
+        const items = rows.slice(0, query.limit);
+        const last = items.at(-1);
+        const page: PaperLedgerPage<PaperStrategyVersionDto> = {
+          items: items.map(toVersionDto),
+          nextCursor:
+            rows.length > query.limit && last !== undefined
+              ? Buffer.from(JSON.stringify({ v: last.version_no })).toString(
+                  "base64url",
+                )
+              : null,
+        };
+        return page;
       },
     });
 
@@ -406,6 +470,17 @@ export const paperPlugin: Plugin<PaperRouteOptions> = {
         const runs = new PaperRunsRepo(request.server.db);
         const ledger = new PaperLedgerRepo(request.server.db);
 
+        // Retry seguro: mesma chave devolve o run já criado, sem reexecutar.
+        const idempotencyKey = payload.idempotencyKey?.trim() || undefined;
+        if (idempotencyKey !== undefined) {
+          const existing = await runs.byIdempotencyKey(owner, idempotencyKey);
+          if (existing !== undefined) {
+            return h
+              .response(await backtestDto(ledger, owner, existing))
+              .code(200)
+              .location(`/paper/backtests/${existing.id}`);
+          }
+        }
         const version = await strategies.versionById(
           owner,
           payload.strategyVersionId,
@@ -478,7 +553,7 @@ export const paperPlugin: Plugin<PaperRouteOptions> = {
           feeBps: payload.feeBps,
           slippageBps: payload.slippageBps,
           universe,
-          idempotencyKey: randomUUID(),
+          idempotencyKey: idempotencyKey ?? randomUUID(),
         });
         await runs.transition(owner, run.id, "pending", "running");
 
@@ -508,10 +583,12 @@ export const paperPlugin: Plugin<PaperRouteOptions> = {
         }
 
         // Ledger + conclusão numa transação só: rollback não deixa ordem
-        // órfã nem run `running` com ledger pela metade.
-        let done: PaperRunRow;
+        // órfã nem run `running` com ledger pela metade. A resposta sai do
+        // resultado commitado em memória — reler linhas deletáveis em
+        // snapshots separados poderia montar um DTO inconsistente.
+        let body: PaperBacktestDto;
         try {
-          done = await withTx(request.server.db, async (tx) => {
+          body = await withTx(request.server.db, async (tx) => {
             const txLedger = new PaperLedgerRepo(tx);
             const txRuns = new PaperRunsRepo(tx);
             const result = runPaperBacktest({
@@ -584,7 +661,13 @@ export const paperPlugin: Plugin<PaperRouteOptions> = {
             if (completed === undefined) {
               throw new Error("paper run disappeared during backtest");
             }
-            return completed;
+            return {
+              ...runBaseDto(completed),
+              metrics: result.metrics,
+              equityCurve: result.equityCurve,
+              gaps: result.gaps,
+              staleAssets: result.staleAssets,
+            } satisfies PaperBacktestDto;
           });
         } catch (error) {
           try {
@@ -597,7 +680,6 @@ export const paperPlugin: Plugin<PaperRouteOptions> = {
           throw error;
         }
 
-        const body = await backtestDto(ledger, owner, done);
         return h
           .response(body)
           .code(201)

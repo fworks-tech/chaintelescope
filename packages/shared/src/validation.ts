@@ -145,6 +145,7 @@ export interface CreatePaperBacktestPayload {
   startingBalance: number;
   feeBps: number;
   slippageBps: number;
+  idempotencyKey?: string;
 }
 
 export const CreatePaperBacktestPayloadSchema = Joi.object<
@@ -157,6 +158,7 @@ export const CreatePaperBacktestPayloadSchema = Joi.object<
   startingBalance: Joi.number().positive().default(10_000),
   feeBps: Joi.number().min(0).max(9_999).default(40),
   slippageBps: Joi.number().min(0).max(9_999).default(10),
+  idempotencyKey: Joi.string().trim().min(1).max(128).optional(),
 }).meta({ className: "CreatePaperBacktestPayload" });
 
 export type PaperRunStatusFilter =
