@@ -174,12 +174,16 @@ async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
 }
 
 /**
- * Node origin for `/scans`, `/auth/*` and `/newsletter/subscribe`. There is
- * no same-origin fallback: those routes do not exist on the Python API, so a
- * missing variable must fail loudly instead of hitting the SPA rewrite.
+ * Node origin for `/scans`, `/auth/*` and `/newsletter/subscribe`.
+ * Dev builds without the variable fail loudly (the Python API has no such
+ * routes, and the SPA rewrite would swallow them). Prod builds fall back to
+ * the same origin: `vercel.json` rewrites those prefixes to the Node ALB,
+ * so no dashboard env var is required for login/paper to work.
  */
 export function getNodeBaseUrl(): string {
-  const base = import.meta.env.VITE_NODE_API_BASE_URL?.replace(/\/$/, "");
+  const configured = import.meta.env.VITE_NODE_API_BASE_URL?.replace(/\/$/, "");
+  const base =
+    configured ?? (import.meta.env.PROD ? window.location.origin : "");
   if (!base) {
     throw new HttpApiError(
       503,
@@ -202,7 +206,7 @@ async function nodeJson<T>(
   path: string,
   options: NodeJsonOptions = {},
 ): Promise<T> {
-  const headers: Record<string, string> = {};
+  const headers: Record<string, string> = { Accept: "application/json" };
   if (options.body !== undefined) headers["Content-Type"] = "application/json";
   if (options.token !== undefined)
     headers["Authorization"] = `Bearer ${options.token}`;
