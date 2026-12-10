@@ -22,6 +22,7 @@ Single entry point for ChainTelescope documentation. If a doc is not listed here
 - [`adr/0010-serve-vs-feed.md`](adr/0010-serve-vs-feed.md) — Node serves as system of record, Python feeds via scheduled jobs
 - [`adr/0011-rights-gated-news-sources.md`](adr/0011-rights-gated-news-sources.md) — source permissions, review expiry, generated registry and media policy
 - [`adr/0012-paper-indicator-contracts.md`](adr/0012-paper-indicator-contracts.md) — paper-trading indicator formulas, warm-up, rule operands and versioning
+- [`adr/0013-paper-backtest-execution.md`](adr/0013-paper-backtest-execution.md) — paper-trading fill timing, position sizing, bounds and metric formulas
 - [`adr/archive/`](adr/archive/) — superseded records (do not rewrite; see ADR-0007)
 
 ## Specs (canonical — `tasks/` retired)
