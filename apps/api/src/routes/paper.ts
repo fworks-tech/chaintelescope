@@ -219,35 +219,40 @@ async function backtestDto(
   };
 }
 
-/** Live completo: carteira/métricas persistidas e gaps do checkpoint. */
+/**
+ * Live completo num snapshot só (repeatable read no repo): run, carteira e
+ * métricas não podem misturar o pré/pós-fill de um tick que commitou entre
+ * leituras separadas. Se o run sumiu entre a rota e o snapshot, o `row` do
+ * chamador vira a base com filhos vazios.
+ */
 async function liveDto(
   ledger: PaperLedgerRepo,
   owner: string,
   row: PaperRunRow,
 ): Promise<PaperLiveDto> {
-  const [portfolio, holdings, metrics, checkpoint] = await Promise.all([
-    ledger.portfolioByRun(owner, row.id),
-    ledger.holdingsByRun(owner, row.id),
-    ledger.metricsByRun(owner, row.id),
-    ledger.latestCheckpoint(owner, row.id),
-  ]);
+  const snapshot = await ledger.liveSnapshot(owner, row.id);
+  const run = snapshot?.run ?? row;
+  const portfolio = snapshot?.portfolio;
+  const holdings = snapshot?.holdings ?? [];
+  const metrics = snapshot?.metrics;
+  const checkpoint = snapshot?.checkpoint;
   const state = checkpoint?.state as
     { gaps?: unknown; staleAssets?: unknown } | undefined;
   return {
-    id: row.id,
-    strategyVersionId: row.strategy_version_id,
+    id: run.id,
+    strategyVersionId: run.strategy_version_id,
     kind: "live",
-    status: row.status,
-    interval: row.interval,
-    startingBalance: num(row.starting_balance),
-    feeBps: num(row.fee_bps),
-    slippageBps: num(row.slippage_bps),
-    dataSource: row.data_source,
-    universe: row.universe as PaperUniverseSnapshot,
-    failureReason: row.failure_reason,
-    createdAt: row.created_at.toISOString(),
-    startedAt: row.started_at?.toISOString() ?? null,
-    finishedAt: row.finished_at?.toISOString() ?? null,
+    status: run.status,
+    interval: run.interval,
+    startingBalance: num(run.starting_balance),
+    feeBps: num(run.fee_bps),
+    slippageBps: num(run.slippage_bps),
+    dataSource: run.data_source,
+    universe: run.universe as PaperUniverseSnapshot,
+    failureReason: run.failure_reason,
+    createdAt: run.created_at.toISOString(),
+    startedAt: run.started_at?.toISOString() ?? null,
+    finishedAt: run.finished_at?.toISOString() ?? null,
     cash: portfolio === undefined ? null : num(portfolio.cash),
     holdings: Object.fromEntries(
       holdings
@@ -349,6 +354,15 @@ export const paperPlugin: Plugin<PaperRouteOptions> = {
     server.ext("onPreStop", async () => {
       await liveRunner.stop();
     });
+    /** Tick imediato pós-create/resume; o poller cobriria em até um ciclo. */
+    const kickLive = (runId: string): void => {
+      if (!liveEnabled) return;
+      void liveRunner.tickRun(runId).catch((error: unknown) => {
+        server.log(["error", "paper"], {
+          message: error instanceof Error ? error.message : "live tick failed",
+        });
+      });
+    };
 
     // Backtest é síncrono na requisição: `pending`/`running` além do lease
     // é órfão de processo morto. O corte de 10min protege o deploy rolante
@@ -889,20 +903,19 @@ export const paperPlugin: Plugin<PaperRouteOptions> = {
           ownerId(request),
           {
             limit: query.limit,
+            kind: "backtest",
             ...(query.status === undefined ? {} : { status: query.status }),
           },
         );
         // Lista sem métricas: o detalhe lê métricas/equity/gaps.
         return {
-          items: rows
-            .filter((row) => row.kind === "backtest")
-            .map((row) => ({
-              ...runBaseDto(row),
-              metrics: null,
-              equityCurve: [],
-              gaps: [],
-              staleAssets: [],
-            })),
+          items: rows.map((row) => ({
+            ...runBaseDto(row),
+            metrics: null,
+            equityCurve: [],
+            gaps: [],
+            staleAssets: [],
+          })),
         };
       },
     });
@@ -1022,6 +1035,28 @@ export const paperPlugin: Plugin<PaperRouteOptions> = {
                 "Idempotency key already used by another kind of run",
               );
             }
+            // Crash entre create e start deixaria o run `pending` para
+            // sempre (poller só pega `running`): o replay completa o start.
+            if (existing.status === "pending") {
+              const claimed = await runs.transition(
+                owner,
+                existing.id,
+                "pending",
+                "running",
+              );
+              if (claimed !== undefined) {
+                await ledger.initPortfolioIfAbsent(
+                  owner,
+                  existing.id,
+                  num(existing.starting_balance),
+                );
+                kickLive(existing.id);
+                return h
+                  .response(await liveDto(ledger, owner, claimed))
+                  .code(200)
+                  .location(`/paper/live-simulations/${existing.id}`);
+              }
+            }
             return h
               .response(await liveDto(ledger, owner, existing))
               .code(200)
@@ -1121,14 +1156,7 @@ export const paperPlugin: Plugin<PaperRouteOptions> = {
           payload.startingBalance,
         );
         const body = await liveDto(ledger, owner, claimed);
-        if (liveEnabled) {
-          void liveRunner.tickRun(run.id).catch((error: unknown) => {
-            server.log(["error", "paper"], {
-              message:
-                error instanceof Error ? error.message : "live tick failed",
-            });
-          });
-        }
+        kickLive(run.id);
         return h
           .response(body)
           .code(201)
@@ -1150,36 +1178,35 @@ export const paperPlugin: Plugin<PaperRouteOptions> = {
           ownerId(request),
           {
             limit: query.limit,
+            kind: "live",
             ...(query.status === undefined ? {} : { status: query.status }),
           },
         );
         // Lista sem carteira/métricas: o detalhe lê o estado completo.
         return {
-          items: rows
-            .filter((row) => row.kind === "live")
-            .map((row): PaperLiveDto => ({
-              id: row.id,
-              strategyVersionId: row.strategy_version_id,
-              kind: "live",
-              status: row.status,
-              interval: row.interval,
-              startingBalance: num(row.starting_balance),
-              feeBps: num(row.fee_bps),
-              slippageBps: num(row.slippage_bps),
-              dataSource: row.data_source,
-              universe: row.universe as PaperUniverseSnapshot,
-              failureReason: row.failure_reason,
-              createdAt: row.created_at.toISOString(),
-              startedAt: row.started_at?.toISOString() ?? null,
-              finishedAt: row.finished_at?.toISOString() ?? null,
-              cash: null,
-              holdings: {},
-              lastMarketDataAt: null,
-              metrics: null,
-              equityCurve: [],
-              gaps: [],
-              staleAssets: [],
-            })),
+          items: rows.map((row): PaperLiveDto => ({
+            id: row.id,
+            strategyVersionId: row.strategy_version_id,
+            kind: "live",
+            status: row.status,
+            interval: row.interval,
+            startingBalance: num(row.starting_balance),
+            feeBps: num(row.fee_bps),
+            slippageBps: num(row.slippage_bps),
+            dataSource: row.data_source,
+            universe: row.universe as PaperUniverseSnapshot,
+            failureReason: row.failure_reason,
+            createdAt: row.created_at.toISOString(),
+            startedAt: row.started_at?.toISOString() ?? null,
+            finishedAt: row.finished_at?.toISOString() ?? null,
+            cash: null,
+            holdings: {},
+            lastMarketDataAt: null,
+            metrics: null,
+            equityCurve: [],
+            gaps: [],
+            staleAssets: [],
+          })),
         };
       },
     });
@@ -1228,9 +1255,7 @@ export const paperPlugin: Plugin<PaperRouteOptions> = {
           owner,
           updated,
         );
-        if (to === "running" && liveEnabled) {
-          void liveRunner.tickRun(row.id).catch(() => undefined);
-        }
+        if (to === "running") kickLive(row.id);
         return dto;
       };
 

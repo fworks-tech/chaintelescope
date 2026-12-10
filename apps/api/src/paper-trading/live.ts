@@ -159,18 +159,46 @@ export class PaperLiveRunner {
   /**
    * Um tick por run live `running`, em sequência: o claim no banco é quem
    * exclui concorrentes entre processos; dentro do processo, sequência
-   * basta porque cada run é independente.
+   * basta porque cada run é independente. Pagina por cursor até esgotar a
+   * lista — sem isso, os ticks bem-sucedidos (estado e ordem inalterados)
+   * fariam todo poll reprocessar só os mesmos dez primeiros runs.
    *
-   * @param {number} [limit] - Máximo de runs por tick.
+   * @param {number} [pageSize] - Runs por página do cursor.
    * @returns {Promise<PaperLiveTickOutcome[]>} Desfecho de cada run tentado.
    */
-  async tickAll(limit = 10): Promise<PaperLiveTickOutcome[]> {
-    const runs = await new PaperRunsRepo(this.#db).listActiveLiveRuns(limit);
+  async tickAll(pageSize = 10): Promise<PaperLiveTickOutcome[]> {
     const outcomes: PaperLiveTickOutcome[] = [];
-    for (const run of runs) {
-      outcomes.push(await this.tickRun(run.id));
+    let after: { createdAt: Date; id: string } | undefined;
+    for (;;) {
+      const runs = await new PaperRunsRepo(this.#db).listActiveLiveRuns(
+        pageSize,
+        after,
+      );
+      if (runs.length === 0) break;
+      for (const run of runs) {
+        outcomes.push(await this.tickRun(run.id));
+      }
+      const last = runs.at(-1)!;
+      after = { createdAt: last.created_at, id: last.id };
+      if (runs.length < pageSize) break;
     }
     return outcomes;
+  }
+
+  async #skipOutcome(runId: string): Promise<PaperLiveTickOutcome> {
+    const row = await this.#db
+      .selectFrom("paper_runs")
+      .select(["kind", "status"])
+      .where("id", "=", runId)
+      .executeTakeFirst();
+    return {
+      status: "skipped",
+      runId,
+      reason:
+        row?.kind === "live" && row.status === "running"
+          ? "already_claimed"
+          : "not_running",
+    };
   }
 
   /**
@@ -184,50 +212,47 @@ export class PaperLiveRunner {
    */
   async tickRun(runId: string): Promise<PaperLiveTickOutcome> {
     const runs = new PaperRunsRepo(this.#db);
+    // Claim token único por tick (não workerId): pause+resume durante o
+    // fetch deixa o tick antigo sem claim — seu guard transacional descarta
+    // a escrita e seu release/pausa não tocam o claim do tick seguinte.
+    const claimToken = randomUUID();
     const claimed = await runs.claimLiveRun(
       runId,
-      this.#workerId,
+      claimToken,
       this.#leaseMs,
       this.#now(),
     );
-    if (claimed === undefined) {
-      const row = await this.#db
-        .selectFrom("paper_runs")
-        .select(["kind", "status"])
-        .where("id", "=", runId)
-        .executeTakeFirst();
-      const reason =
-        row?.kind === "live" && row.status === "running"
-          ? "already_claimed"
-          : "not_running";
-      return { status: "skipped", runId, reason };
-    }
+    if (claimed === undefined) return this.#skipOutcome(runId);
 
     try {
-      return await this.#process(claimed);
+      return await this.#process(claimed, claimToken);
     } catch (error) {
       if (error instanceof DiscardedTick) {
-        return { status: "skipped", runId, reason: "not_running" };
+        return this.#skipOutcome(runId);
       }
       const reason =
         error instanceof PauseTick ? error.reason : "live_tick_failed";
       if (!(error instanceof PauseTick)) this.#onError?.(error);
-      try {
-        await runs.transition(claimed.owner_id, runId, "running", "paused", {
-          failureReason: reason,
+      const paused = await runs
+        .pauseLiveIfClaimed(claimed.owner_id, runId, claimToken, reason)
+        .catch((pauseError: unknown) => {
+          this.#onError?.(pauseError);
+          return undefined;
         });
-      } catch (transitionError) {
-        this.#onError?.(transitionError);
-      }
-      return { status: "paused", runId, reason };
+      return paused === undefined
+        ? this.#skipOutcome(runId)
+        : { status: "paused", runId, reason };
     } finally {
-      await runs.releaseClaim(runId, this.#workerId).catch((error: unknown) => {
+      await runs.releaseClaim(runId, claimToken).catch((error: unknown) => {
         this.#onError?.(error);
       });
     }
   }
 
-  async #process(run: PaperRunRow): Promise<PaperLiveTickOutcome> {
+  async #process(
+    run: PaperRunRow,
+    claimToken: string,
+  ): Promise<PaperLiveTickOutcome> {
     const owner = run.owner_id;
     const ledger = new PaperLedgerRepo(this.#db);
     const version = await new PaperStrategiesRepo(this.#db).versionById(
@@ -250,18 +275,25 @@ export class PaperLiveRunner {
     const state =
       checkpoint === undefined ? undefined : parseCheckpoint(checkpoint.state);
     const tickNow = this.#now();
+    // Corte inicial nasce da criação do run, não do primeiro tick: um
+    // processo que só sobe uma hora depois não pode transformar a primeira
+    // hora avaliada em warmup silencioso.
     const evaluateFromMs = state
       ? Date.parse(state.evaluateFrom)
-      : Math.ceil(tickNow.getTime() / step) * step;
+      : Math.ceil(run.created_at.getTime() / step) * step;
 
     const merged = new Map<string, PaperCandle[]>();
     let newCandles = 0;
     for (const asset of assets) {
       const previous = state?.candles[asset] ?? [];
       const previousLast = state?.lastCandleAt[asset];
+      // Seed alinhado com MAX-1 intervalos: `floor - MAX*step` deixaria
+      // `tickNow - since` acima do teto em qualquer minuto não-alinhado e o
+      // primeiro tick pausaria antes de buscar um candle sequer.
       const sinceMs = previousLast
         ? Date.parse(previousLast)
-        : Math.floor(tickNow.getTime() / step) * step - MAX_CANDLES * step;
+        : Math.floor(tickNow.getTime() / step) * step -
+          (MAX_CANDLES - 1) * step;
       if (tickNow.getTime() - sinceMs > MAX_CANDLES * step) {
         throw new PauseTick("stale_market_data");
       }
@@ -308,6 +340,17 @@ export class PaperLiveRunner {
       const latest = candles.at(-1);
       if (latest === undefined) throw new PauseTick("stale_market_data");
       const latestMs = Date.parse(latest.timestamp);
+      // Continuidade da série inteira, warmup incluído: indicador recursivo
+      // (EMA/RSI) sobre história com slot faltante no meio é outro número.
+      for (let i = 1; i < candles.length; i++) {
+        if (
+          Date.parse(candles[i]!.timestamp) -
+            Date.parse(candles[i - 1]!.timestamp) !==
+          step
+        ) {
+          throw new PauseTick("stale_market_data");
+        }
+      }
       // Mesmo critério do `stale` do provedor: um slot fechado de atraso é
       // tolerado; dois ou mais pausam sem avançar o checkpoint.
       if (tickNow.getTime() - (latestMs + step) > step) {
@@ -326,6 +369,9 @@ export class PaperLiveRunner {
       return { status: "no_new_candles", runId: run.id };
     }
 
+    // gaps/stale vazios são constatados acima (continuidade + atraso
+    // pausam o tick), não copiados do provedor: o checkpoint nunca guarda
+    // série descontínua.
     const result = runPaperBacktest({
       definition,
       series: assets.map((asset) => ({
@@ -351,7 +397,6 @@ export class PaperLiveRunner {
       ),
     };
     const seq = (checkpoint?.seq ?? -1) + 1;
-    const workerId = this.#workerId;
 
     await withTx(this.#db, async (tx) => {
       // Lock da linha: pause/stop do dono serializa antes ou depois deste
@@ -361,7 +406,7 @@ export class PaperLiveRunner {
         .selectAll()
         .where("id", "=", run.id)
         .where("status", "=", "running")
-        .where("claim_owner", "=", workerId)
+        .where("claim_owner", "=", claimToken)
         .forUpdate()
         .executeTakeFirst();
       if (locked === undefined) throw new DiscardedTick();

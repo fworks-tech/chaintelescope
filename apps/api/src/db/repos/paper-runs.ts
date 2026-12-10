@@ -39,6 +39,8 @@ export interface NewPaperRun {
 
 export interface ListPaperRunsOptions {
   readonly status?: PaperRunStatus;
+  /** Filtro aplicado antes do LIMIT, senão runs do outro kind o escondem. */
+  readonly kind?: PaperRunKind;
   readonly limit?: number;
 }
 
@@ -141,14 +143,32 @@ export class PaperRunsRepo {
    * claim exclusivo abaixo é o que impede dois workers no mesmo run.
    *
    * @param {number} limit - Máximo de runs devolvidos.
+   * @param {{ createdAt: Date; id: string }} [after] - Cursor keyset da
+   *   página anterior: sem ele, ticks bem-sucedidos (que não mudam estado
+   *   nem ordem) fazem o poller reprocessar sempre os mesmos dez runs.
    * @returns {Promise<PaperRunRow[]>} Os runs ativos elegíveis a tick.
    */
-  listActiveLiveRuns(limit = 10): Promise<PaperRunRow[]> {
-    return this.db
+  listActiveLiveRuns(
+    limit = 10,
+    after?: { createdAt: Date; id: string },
+  ): Promise<PaperRunRow[]> {
+    let query = this.db
       .selectFrom("paper_runs")
       .selectAll()
       .where("kind", "=", "live")
-      .where("status", "=", "running")
+      .where("status", "=", "running");
+    if (after !== undefined) {
+      query = query.where((eb) =>
+        eb.or([
+          eb("created_at", ">", after.createdAt),
+          eb.and([
+            eb("created_at", "=", after.createdAt),
+            eb("id", ">", after.id),
+          ]),
+        ]),
+      );
+    }
+    return query
       .orderBy("created_at", "asc")
       .orderBy("id", "asc")
       .limit(limit)
@@ -161,21 +181,23 @@ export class PaperRunsRepo {
    * enxerga claim livre/vencido atualiza — os demais recebem `undefined`.
    *
    * @param {string} id - UUID do run.
-   * @param {string} workerId - Identidade do processo worker.
+   * @param {string} claimToken - Token único desta aquisição (um por tick:
+   *   pause+resume do dono não pode deixar o tick antigo escrevendo com o
+   *   claim do novo; ver `pauseLiveIfClaimed`).
    * @param {number} leaseMs - Duração do lease em ms.
    * @param {Date} [now] - Relógio injetável dos testes.
    * @returns {Promise<PaperRunRow | undefined>} O run reclamado, se venceu.
    */
   claimLiveRun(
     id: string,
-    workerId: string,
+    claimToken: string,
     leaseMs: number,
     now: Date = new Date(),
   ): Promise<PaperRunRow | undefined> {
     return this.db
       .updateTable("paper_runs")
       .set({
-        claim_owner: workerId,
+        claim_owner: claimToken,
         claim_expires_at: new Date(now.getTime() + leaseMs),
       })
       .where("id", "=", id)
@@ -192,19 +214,54 @@ export class PaperRunsRepo {
   }
 
   /**
-   * Libera o claim só se ele ainda for deste worker (outro já pode tê-lo
-   * reclamado após o vencimento).
+   * Libera o claim só se ele ainda for deste token (outro tick já pode tê-lo
+   * reclamado após pause+resume ou vencimento do lease).
    *
    * @param {string} id - UUID do run.
-   * @param {string} workerId - Identidade do processo worker.
+   * @param {string} claimToken - Token desta aquisição.
    */
-  async releaseClaim(id: string, workerId: string): Promise<void> {
+  async releaseClaim(id: string, claimToken: string): Promise<void> {
     await this.db
       .updateTable("paper_runs")
       .set({ claim_owner: null, claim_expires_at: null })
       .where("id", "=", id)
-      .where("claim_owner", "=", workerId)
+      .where("claim_owner", "=", claimToken)
       .execute();
+  }
+
+  /**
+   * Pausa por falha do tick somente se este tick ainda detém o claim: um
+   * fetch que falhou durante pause+resume não pode pausar o run já
+   * retomado (nem limpar o claim) do tick seguinte.
+   *
+   * @param {string} ownerId - Dono do run.
+   * @param {string} id - UUID do run.
+   * @param {string} claimToken - Token desta aquisição.
+   * @param {string} reason - `failure_reason` gravado.
+   * @returns {Promise<PaperRunRow | undefined>} O run pausado, se o claim era nosso.
+   */
+  pauseLiveIfClaimed(
+    ownerId: string,
+    id: string,
+    claimToken: string,
+    reason: string,
+  ): Promise<PaperRunRow | undefined> {
+    return this.db
+      .updateTable("paper_runs")
+      .set({
+        status: "paused",
+        failure_reason: reason,
+        finished_at: null,
+        claim_owner: null,
+        claim_expires_at: null,
+      })
+      .where("id", "=", id)
+      .where("owner_id", "=", ownerId)
+      .where("kind", "=", "live")
+      .where("status", "=", "running")
+      .where("claim_owner", "=", claimToken)
+      .returningAll()
+      .executeTakeFirst() as Promise<PaperRunRow | undefined>;
   }
 
   /**
@@ -263,6 +320,9 @@ export class PaperRunsRepo {
       .where("owner_id", "=", ownerId);
     if (options.status !== undefined) {
       query = query.where("status", "=", options.status);
+    }
+    if (options.kind !== undefined) {
+      query = query.where("kind", "=", options.kind);
     }
     return query
       .orderBy("created_at", "desc")

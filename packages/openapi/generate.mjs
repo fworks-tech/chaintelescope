@@ -172,6 +172,62 @@ const RESPONSES = {
     404: "Backtest not found",
     429: "Rate limited",
   },
+  "POST /paper/live-simulations": {
+    201: "Live simulation started",
+    200: "Existing simulation returned for the idempotency key",
+    400: "Malformed JSON",
+    401: "Missing or invalid token",
+    404: "Strategy version not found",
+    409: "Idempotency key used by another kind of run",
+    422: "Payload validation failed",
+    503: "Market data unavailable",
+  },
+  "GET /paper/live-simulations": {
+    200: "Own live simulations",
+    401: "Missing or invalid token",
+    422: "Payload validation failed",
+    429: "Rate limited",
+  },
+  "GET /paper/live-simulations/{id}": {
+    200: "Live simulation with portfolio and metrics",
+    401: "Missing or invalid token",
+    404: "Live simulation not found",
+    429: "Rate limited",
+  },
+  "POST /paper/live-simulations/{id}/pause": {
+    200: "Live simulation paused",
+    401: "Missing or invalid token",
+    404: "Live simulation not found",
+    409: "Simulation is not running",
+  },
+  "POST /paper/live-simulations/{id}/resume": {
+    200: "Live simulation resumed",
+    401: "Missing or invalid token",
+    404: "Live simulation not found",
+    409: "Simulation is not paused",
+  },
+  "POST /paper/live-simulations/{id}/stop": {
+    200: "Live simulation stopped",
+    401: "Missing or invalid token",
+    404: "Live simulation not found",
+    409: "Simulation already finished",
+  },
+  "GET /paper/live-simulations/{id}/orders": {
+    200: "Page of orders",
+    400: "Invalid cursor",
+    401: "Missing or invalid token",
+    422: "Payload validation failed",
+    404: "Live simulation not found",
+    429: "Rate limited",
+  },
+  "GET /paper/live-simulations/{id}/fills": {
+    200: "Page of fills",
+    400: "Invalid cursor",
+    401: "Missing or invalid token",
+    422: "Payload validation failed",
+    404: "Live simulation not found",
+    429: "Rate limited",
+  },
 };
 
 const ERROR_SCHEMA = {

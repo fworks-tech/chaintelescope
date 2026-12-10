@@ -87,13 +87,32 @@ class FakeLiveMarket {
   candles: PaperCandle[] = [];
   fail = false;
   delayMs = 0;
+  fetchEntered = 0;
+  gate: Promise<void> | null = null;
+  #release: (() => void) | undefined;
   calls: { symbol: string; since: string; until: string }[] = [];
 
   reset(): void {
     this.candles = [];
     this.fail = false;
     this.delayMs = 0;
+    this.fetchEntered = 0;
+    this.gate = null;
+    this.#release = undefined;
     this.calls = [];
+  }
+
+  /** Segura os fetches num gate que o teste abre na hora exata da corrida. */
+  holdGate(): void {
+    this.gate = new Promise<void>((resolve) => {
+      this.#release = resolve;
+    });
+  }
+
+  releaseGate(): void {
+    this.#release?.();
+    this.gate = null;
+    this.#release = undefined;
   }
 
   async captureUniverse(): Promise<PaperUniverseSnapshot> {
@@ -108,10 +127,12 @@ class FakeLiveMarket {
     until: Date,
     _signal?: AbortSignal,
   ): Promise<PaperCandleSeries> {
-    if (this.fail) throw new Error("kraken unavailable (fake)");
+    this.fetchEntered += 1;
+    if (this.gate !== null) await this.gate;
     if (this.delayMs > 0) {
       await new Promise((resolve) => setTimeout(resolve, this.delayMs));
     }
+    if (this.fail) throw new Error("kraken unavailable (fake)");
     this.calls.push({
       symbol,
       since: since.toISOString(),
@@ -233,9 +254,21 @@ describe.skipIf(!DATABASE_URL)("paper live runner", () => {
     const { created } = await createLive();
     expect(created.statusCode).toBe(201);
     const runId = (JSON.parse(created.payload) as { id: string }).id;
+    // evaluateFrom nasce de created_at (ADR-0014): retroage para T0-30min.
+    await handle.pool.query(
+      "UPDATE paper_runs SET created_at = $1 WHERE id = $2",
+      [iso(T0 - 30 * 60_000), runId],
+    );
     const first = await runner("worker-a").tickRun(runId);
     expect(first.status).toBe("processed");
     return runId;
+  }
+
+  async function waitEntered(target: number): Promise<void> {
+    for (let i = 0; i < 5_000 && market.fetchEntered < target; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 1));
+    }
+    expect(market.fetchEntered).toBeGreaterThanOrEqual(target);
   }
 
   test("creates, pauses, resumes and stops with ownership checks", async () => {
@@ -275,6 +308,28 @@ describe.skipIf(!DATABASE_URL)("paper live runner", () => {
     };
     expect(replayBody.id).toBe(body.id);
     expect(replayBody.startingBalance).toBe(1000);
+
+    // Crash entre create e start: run `pending` é recuperado no replay.
+    await handle.pool.query(
+      "UPDATE paper_runs SET status = 'pending', started_at = NULL, claim_owner = NULL, claim_expires_at = NULL WHERE id = $1",
+      [body.id],
+    );
+    const recovered = await server.inject({
+      method: "POST",
+      url: "/paper/live-simulations",
+      payload: {
+        strategyVersionId: versionId,
+        startingBalance: 1000,
+        feeBps: 0,
+        slippageBps: 0,
+        idempotencyKey: "live-key-1",
+      },
+      headers: asAlice(),
+    });
+    expect(recovered.statusCode).toBe(200);
+    expect((JSON.parse(recovered.payload) as { status: string }).status).toBe(
+      "running",
+    );
 
     const otherCreate = await server.inject({
       method: "POST",
@@ -509,5 +564,138 @@ describe.skipIf(!DATABASE_URL)("paper live runner", () => {
     expect(await ledger().fillsByRun(aliceId, runId)).toHaveLength(0);
     const orders = await ledger().ordersByRun(aliceId, runId);
     expect(orders).toHaveLength(0);
+  });
+
+  test("first tick works off-boundary and derives evaluateFrom from creation", async () => {
+    const { created } = await createLive();
+    expect(created.statusCode).toBe(201);
+    const runId = (JSON.parse(created.payload) as { id: string }).id;
+    await handle.pool.query(
+      "UPDATE paper_runs SET created_at = $1 WHERE id = $2",
+      [iso(T0), runId],
+    );
+    market.candles = [candle(T0 - 2 * HOUR, 20), candle(T0 - HOUR, 20)];
+    nowMs = T0 + 30 * 60_000;
+    const outcome = await runner("worker-a").tickRun(runId);
+    expect(outcome.status).toBe("processed");
+    const checkpoint = await ledger().latestCheckpoint(aliceId, runId);
+    const state = checkpoint?.state as { evaluateFrom?: string };
+    expect(state.evaluateFrom).toBe(iso(T0));
+  });
+
+  test("a missing warmup slot pauses the first tick without a checkpoint", async () => {
+    const { created } = await createLive();
+    expect(created.statusCode).toBe(201);
+    const runId = (JSON.parse(created.payload) as { id: string }).id;
+    await handle.pool.query(
+      "UPDATE paper_runs SET created_at = $1 WHERE id = $2",
+      [iso(T0 - 30 * 60_000), runId],
+    );
+    market.candles = [candle(T0 - 3 * HOUR, 100), candle(T0 - HOUR, 1)];
+    const outcome = await runner("worker-a").tickRun(runId);
+    expect(outcome).toMatchObject({
+      status: "paused",
+      reason: "stale_market_data",
+    });
+    expect(await ledger().latestCheckpoint(aliceId, runId)).toBeUndefined();
+  });
+
+  test("pause+resume during fetch discards the older tick via its claim token", async () => {
+    const runId = await seededRun();
+    market.candles.push(candle(T0, 20), candle(T0 + HOUR, 20));
+    nowMs = T0 + 2 * HOUR;
+    market.holdGate();
+    const entered = market.fetchEntered;
+
+    const older = runner("same-worker").tickRun(runId);
+    await waitEntered(entered + 1);
+    await runs().transition(aliceId, runId, "running", "paused");
+    await runs().transition(aliceId, runId, "paused", "running");
+    const newer = runner("same-worker").tickRun(runId);
+    await waitEntered(entered + 2);
+    market.releaseGate();
+
+    expect((await older).status).toBe("skipped");
+    expect((await newer).status).toBe("processed");
+    expect(await ledger().fillsByRun(aliceId, runId)).toHaveLength(1);
+    const checkpoint = await ledger().latestCheckpoint(aliceId, runId);
+    const state = checkpoint?.state as {
+      lastCandleAt?: Record<string, string>;
+    };
+    expect(state.lastCandleAt?.BTC).toBe(iso(T0 + HOUR));
+  });
+
+  test("stale tick failure does not pause a resumed run claimed by a newer tick", async () => {
+    const runId = await seededRun();
+    market.candles.push(candle(T0, 20));
+    nowMs = T0 + HOUR;
+    market.holdGate();
+    const entered = market.fetchEntered;
+
+    const older = runner("same-worker").tickRun(runId);
+    await waitEntered(entered + 1);
+    await runs().transition(aliceId, runId, "running", "paused");
+    await runs().transition(aliceId, runId, "paused", "running");
+    const newer = runner("same-worker").tickRun(runId);
+    await waitEntered(entered + 2);
+    market.fail = true;
+    market.releaseGate();
+
+    expect((await older).status).toBe("skipped");
+    expect(await newer).toMatchObject({
+      status: "paused",
+      reason: "market_data_unavailable",
+    });
+    const row = await runs().byId(aliceId, runId);
+    expect(row?.status).toBe("paused");
+    expect(row?.failure_reason).toBe("market_data_unavailable");
+  });
+
+  test("runs list filters by kind before limit", async () => {
+    const { created, versionId } = await createLive();
+    expect(created.statusCode).toBe(201);
+    const liveId = (JSON.parse(created.payload) as { id: string }).id;
+    for (let i = 0; i < 3; i++) {
+      await runs().create(aliceId, {
+        strategyVersionId: versionId,
+        kind: "backtest",
+        interval: "1h",
+        dateFrom: iso(T0),
+        dateTo: iso(T0 + HOUR),
+        startingBalance: 1000,
+        feeBps: 0,
+        slippageBps: 0,
+        universe: FAKE_UNIVERSE,
+      });
+    }
+    const liveOnly = await runs().list(aliceId, { kind: "live", limit: 1 });
+    expect(liveOnly.map((r) => r.id)).toEqual([liveId]);
+    const backtests = await runs().list(aliceId, {
+      kind: "backtest",
+      limit: 2,
+    });
+    expect(backtests).toHaveLength(2);
+    expect(backtests.every((r) => r.kind === "backtest")).toBe(true);
+  });
+
+  test("tickAll pages past the first ten running runs", async () => {
+    market.candles = Array.from({ length: 48 }, (_, i) =>
+      candle(T0 - (48 - i) * HOUR, 20),
+    );
+    const runIds: string[] = [];
+    for (let i = 0; i < 11; i++) {
+      const { created } = await createLive();
+      expect(created.statusCode).toBe(201);
+      runIds.push((JSON.parse(created.payload) as { id: string }).id);
+    }
+    await handle.pool.query("UPDATE paper_runs SET created_at = $1", [
+      iso(T0 - 30 * 60_000),
+    ]);
+    const outcomes = await runner("worker-a").tickAll();
+    expect(outcomes).toHaveLength(11);
+    expect(outcomes.every((o) => o.status === "processed")).toBe(true);
+    for (const runId of runIds) {
+      expect(await ledger().latestCheckpoint(aliceId, runId)).toBeDefined();
+    }
   });
 });
