@@ -356,6 +356,20 @@ describe.skipIf(!DATABASE_URL)("paper routes", () => {
     });
     expect(replay.statusCode).toBe(200);
     expect((JSON.parse(replay.payload) as { id: string }).id).toBe(run.id);
+    // Mesma chave, inputs diferentes: devolve o run original, sem executar.
+    const mismatched = await server.inject({
+      method: "POST",
+      url: "/paper/backtests",
+      payload: { ...dispatch, startingBalance: 5 },
+      headers: asAlice(),
+    });
+    expect(mismatched.statusCode).toBe(200);
+    const mismatchedBody = JSON.parse(mismatched.payload) as {
+      id: string;
+      startingBalance: number;
+    };
+    expect(mismatchedBody.id).toBe(run.id);
+    expect(mismatchedBody.startingBalance).toBe(10_000);
     const runsList = await server.inject({
       method: "GET",
       url: "/paper/backtests?status=completed",

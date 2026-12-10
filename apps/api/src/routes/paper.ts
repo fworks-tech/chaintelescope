@@ -222,12 +222,13 @@ export const paperPlugin: Plugin<PaperRouteOptions> = {
     const market =
       options.marketData ?? new KrakenPaperMarketData(fetch, () => new Date());
 
-    // Backtest é síncrono na requisição: `pending`/`running` velho demais
-    // no boot é órfão de um processo morto. O corte de 10min é o lease —
-    // deploy rolante mantém o processo antigo vivo executando, e um run
-    // real termina bem antes (timeout de mercado de 30s). Falha de banco
-    // aqui não pode derrubar o boot (testes sobem sem Postgres) — só loga.
-    server.ext("onPreStart", async () => {
+    // Backtest é síncrono na requisição: `pending`/`running` além do lease
+    // é órfão de processo morto. O corte de 10min protege o deploy rolante
+    // (processo antigo vivo executando; um run real acaba em <30s). Roda no
+    // boot e a cada minuto — um substituto que sobe antes do lease expirar
+    // ainda reconcilia quando o run envelhece. Falha de banco só loga:
+    // boot/teste sem Postgres não pode cair por causa disto.
+    const reconcileOrphans = async (): Promise<void> => {
       try {
         const reconciled = await new PaperRunsRepo(
           server.db,
@@ -244,6 +245,14 @@ export const paperPlugin: Plugin<PaperRouteOptions> = {
             error instanceof Error ? error.message : "reconciliation failed",
         });
       }
+    };
+    server.ext("onPreStart", reconcileOrphans);
+    const timer = setInterval(() => {
+      void reconcileOrphans();
+    }, 60_000);
+    timer.unref?.();
+    server.ext("onPreStop", async () => {
+      clearInterval(timer);
     });
 
     server.route({
@@ -560,6 +569,23 @@ export const paperPlugin: Plugin<PaperRouteOptions> = {
           universe,
           idempotencyKey: idempotencyKey ?? randomUUID(),
         });
+        // Mesma chave com inputs diferentes: `create` devolve a linha do
+        // primeiro submit. Executar com os nossos inputs gravaria o ledger
+        // de um payload no run de outro — devolve o run existente sem rodar.
+        const sameInputs =
+          run.strategy_version_id === payload.strategyVersionId &&
+          run.interval === definition.interval &&
+          run.date_from?.getTime() === dateFrom.getTime() &&
+          run.date_to?.getTime() === dateTo.getTime() &&
+          num(run.starting_balance) === payload.startingBalance &&
+          num(run.fee_bps) === payload.feeBps &&
+          num(run.slippage_bps) === payload.slippageBps;
+        if (!sameInputs) {
+          return h
+            .response(await backtestDto(ledger, owner, run))
+            .code(200)
+            .location(`/paper/backtests/${run.id}`);
+        }
         // Claim atômico: dois submits com a mesma chave podem passar pelo
         // lookup acima, mas só um vence `pending -> running`. O perdedor
         // devolve o run existente sem executar nem poder falhá-lo.
