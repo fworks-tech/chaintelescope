@@ -161,6 +161,45 @@ export const CreatePaperBacktestPayloadSchema = Joi.object<
   idempotencyKey: Joi.string().trim().min(1).max(128).optional(),
 }).meta({ className: "CreatePaperBacktestPayload" });
 
+export interface CreatePaperLivePayload {
+  strategyVersionId: string;
+  startingBalance: number;
+  feeBps: number;
+  slippageBps: number;
+  idempotencyKey?: string;
+}
+
+export const CreatePaperLivePayloadSchema = Joi.object<
+  CreatePaperLivePayload,
+  true
+>({
+  strategyVersionId: Joi.string().uuid().required(),
+  startingBalance: Joi.number().positive().default(10_000),
+  feeBps: Joi.number().min(0).max(9_999).default(40),
+  slippageBps: Joi.number().min(0).max(9_999).default(10),
+  idempotencyKey: Joi.string().trim().min(1).max(128).optional(),
+}).meta({ className: "CreatePaperLivePayload" });
+
+export interface ListPaperLiveQuery {
+  status?: PaperRunStatusFilter;
+  limit: number;
+}
+
+export const ListPaperLiveQuerySchema = Joi.object<ListPaperLiveQuery, true>({
+  status: Joi.string()
+    .valid(
+      "pending",
+      "running",
+      "paused",
+      "completed",
+      "stopped",
+      "failed",
+      "cancelled",
+    )
+    .optional(),
+  limit: Joi.number().integer().min(1).max(100).default(50),
+}).meta({ className: "ListPaperLiveQuery" });
+
 export type PaperRunStatusFilter =
   | "pending"
   | "running"

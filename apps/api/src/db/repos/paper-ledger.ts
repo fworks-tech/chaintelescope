@@ -79,6 +79,29 @@ export class PaperLedgerRepo {
       .execute();
   }
 
+  /**
+   * Variante idempotente do init: o tick do live chama a cada execução, e o
+   * replay não pode trocar o caixa já persistido pelo saldo inicial.
+   *
+   * @param {string} ownerId - Dono do run.
+   * @param {string} runId - UUID do run.
+   * @param {number | string} cash - Saldo inicial virtual.
+   */
+  async initPortfolioIfAbsent(
+    ownerId: string,
+    runId: string,
+    cash: number | string,
+  ): Promise<void> {
+    if ((await ownedRunId(this.db, ownerId, runId)) === undefined) {
+      throw new Error("paper run not found");
+    }
+    await this.db
+      .insertInto("paper_portfolios")
+      .values({ run_id: runId, cash })
+      .onConflict((oc) => oc.column("run_id").doNothing())
+      .execute();
+  }
+
   /** @param {string} ownerId - Dono do run. */
   portfolioByRun(ownerId: string, runId: string) {
     return this.db

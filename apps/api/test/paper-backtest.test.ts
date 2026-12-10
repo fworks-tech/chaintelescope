@@ -305,6 +305,22 @@ describe("paper backtest", () => {
       }),
     ).toThrow(/missing series/);
   });
+
+  it("evaluateFrom warms up indicators without trading before the cut", () => {
+    const definition = strategy(group("gt", 15), group("lt", 15));
+    const candles = [20, 20, 10, 20, 20].map((price, i) =>
+      candle(i, price, price),
+    );
+    const result = runPaperBacktest({
+      ...input(definition, candles),
+      evaluateFrom: ts(3),
+    });
+    expect(result.fills).toHaveLength(1);
+    expect(result.fills[0]?.decidedCandle).toBe(ts(3));
+    expect(result.fills[0]?.candleTs).toBe(ts(4));
+    expect(result.equityCurve[0]?.timestamp).toBe(ts(3));
+    expect(result.cash).toBeLessThan(1000);
+  });
 });
 
 describe("paper limit fills", () => {

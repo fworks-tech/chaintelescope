@@ -160,6 +160,9 @@ export interface PaperRunsTable {
   universe: ColumnType<unknown, string, string>;
   idempotency_key: string | null;
   failure_reason: string | null;
+  /** Lease do worker do live (ADR-0014); nulo quando ninguém processa. */
+  claim_owner: string | null;
+  claim_expires_at: Timestamp | null;
   created_at: Generated<Date>;
   started_at: Timestamp | null;
   finished_at: Timestamp | null;

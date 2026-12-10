@@ -68,6 +68,33 @@ export interface PaperBacktestDto {
   readonly staleAssets: readonly string[];
 }
 
+export interface PaperLiveDto {
+  readonly id: string;
+  readonly strategyVersionId: string;
+  readonly kind: "live";
+  readonly status: PaperRunStatusDto;
+  readonly interval: PaperCandleInterval;
+  readonly startingBalance: number;
+  readonly feeBps: number;
+  readonly slippageBps: number;
+  readonly dataSource: string;
+  readonly universe: PaperUniverseSnapshot;
+  readonly failureReason: string | null;
+  readonly createdAt: string;
+  readonly startedAt: string | null;
+  readonly finishedAt: string | null;
+  /** Carteira virtual do checkpoint; `cash` nulo antes do primeiro tick. */
+  readonly cash: number | null;
+  readonly holdings: Readonly<Record<string, number>>;
+  /** Último fetch de mercado bem-sucedido; nulo antes do primeiro tick. */
+  readonly lastMarketDataAt: string | null;
+  readonly metrics: PaperBacktestMetricsDto | null;
+  readonly equityCurve: readonly PaperEquityPointDto[];
+  /** Gaps/stale do checkpoint; no live, stale pausa em vez de seguir. */
+  readonly gaps: readonly string[];
+  readonly staleAssets: readonly string[];
+}
+
 export interface PaperOrderDto {
   readonly id: string;
   readonly runId: string;

@@ -136,6 +136,78 @@ export class PaperRunsRepo {
   }
 
   /**
+   * Runs live `running` de todos os donos, mais antigos primeiro. Uso
+   * interno do runner (#219): o worker precisa enxergar além do dono, e o
+   * claim exclusivo abaixo é o que impede dois workers no mesmo run.
+   *
+   * @param {number} limit - Máximo de runs devolvidos.
+   * @returns {Promise<PaperRunRow[]>} Os runs ativos elegíveis a tick.
+   */
+  listActiveLiveRuns(limit = 10): Promise<PaperRunRow[]> {
+    return this.db
+      .selectFrom("paper_runs")
+      .selectAll()
+      .where("kind", "=", "live")
+      .where("status", "=", "running")
+      .orderBy("created_at", "asc")
+      .orderBy("id", "asc")
+      .limit(limit)
+      .execute() as Promise<PaperRunRow[]>;
+  }
+
+  /**
+   * Reclama um run live para este worker com lease (ADR-0014). Um único
+   * UPDATE condicional: o Postgres serializa os competidores e só quem
+   * enxerga claim livre/vencido atualiza — os demais recebem `undefined`.
+   *
+   * @param {string} id - UUID do run.
+   * @param {string} workerId - Identidade do processo worker.
+   * @param {number} leaseMs - Duração do lease em ms.
+   * @param {Date} [now] - Relógio injetável dos testes.
+   * @returns {Promise<PaperRunRow | undefined>} O run reclamado, se venceu.
+   */
+  claimLiveRun(
+    id: string,
+    workerId: string,
+    leaseMs: number,
+    now: Date = new Date(),
+  ): Promise<PaperRunRow | undefined> {
+    return this.db
+      .updateTable("paper_runs")
+      .set({
+        claim_owner: workerId,
+        claim_expires_at: new Date(now.getTime() + leaseMs),
+      })
+      .where("id", "=", id)
+      .where("kind", "=", "live")
+      .where("status", "=", "running")
+      .where((eb) =>
+        eb.or([
+          eb("claim_expires_at", "is", null),
+          eb("claim_expires_at", "<=", now),
+        ]),
+      )
+      .returningAll()
+      .executeTakeFirst() as Promise<PaperRunRow | undefined>;
+  }
+
+  /**
+   * Libera o claim só se ele ainda for deste worker (outro já pode tê-lo
+   * reclamado após o vencimento).
+   *
+   * @param {string} id - UUID do run.
+   * @param {string} workerId - Identidade do processo worker.
+   */
+  async releaseClaim(id: string, workerId: string): Promise<void> {
+    await this.db
+      .updateTable("paper_runs")
+      .set({ claim_owner: null, claim_expires_at: null })
+      .where("id", "=", id)
+      .where("claim_owner", "=", workerId)
+      .execute();
+  }
+
+  /**
    * Reconciliação de boot: backtest roda síncrono na requisição, então
    * `pending`/`running` velho demais é órfão de processo morto — ninguém
    * retoma. O corte é sobre o lease (`started_at` renovado por heartbeat
@@ -220,6 +292,10 @@ export class PaperRunsRepo {
     assertPaperRunTransition(from, to);
 
     const values: Updateable<DB["paper_runs"]> = { status: to };
+    // Claim do live é por-tick: qualquer transição (inclusive reentrar em
+    // `running` pelo resume) devolve o run sem dono para o próximo claim.
+    values.claim_owner = null;
+    values.claim_expires_at = null;
     if (TERMINAL.has(to)) {
       values.finished_at = new Date();
     } else {

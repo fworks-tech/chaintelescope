@@ -1,30 +1,36 @@
 /**
  * @fileoverview Rotas autenticadas de paper-trading: CRUD de estratégias do
- * dono com versões imutáveis e backtests históricos determinísticos. O submit
- * roda o motor (#221) na requisição e persiste o ledger completo; os candles
- * vêm do `KrakenPaperMarketData` injetável.
+ * dono com versões imutáveis, backtests históricos determinísticos e simulações
+ * live (#219) dirigidas pelo `PaperLiveRunner`. Backtest roda o motor (#221)
+ * na requisição; o live é pollado pelo runner com checkpoint restart-safe.
  * @module api/routes/paper
  */
 
 import { randomUUID } from "node:crypto";
 import {
   CreatePaperBacktestPayloadSchema,
+  CreatePaperLivePayloadSchema,
   CreatePaperStrategyPayloadSchema,
   CreatePaperStrategyVersionPayloadSchema,
   INDICATOR_SET_VERSION,
   ListPaperBacktestsQuerySchema,
   ListPaperLedgerQuerySchema,
+  ListPaperLiveQuerySchema,
   UpdatePaperStrategyPayloadSchema,
   decodeCursor,
   encodeCursor,
   validatePaperStrategyDefinition,
   type CreatePaperBacktestPayload,
+  type CreatePaperLivePayload,
   type CreatePaperStrategyPayload,
   type CreatePaperStrategyVersionPayload,
   type ListPaperBacktestsQuery,
   type ListPaperLedgerQuery,
+  type ListPaperLiveQuery,
   type PaperBacktestDto,
+  type PaperBacktestMetricsDto,
   type PaperFillDto,
+  type PaperLiveDto,
   type PaperLedgerPage,
   type PaperOrderDto,
   type PaperStrategyDefinition,
@@ -54,7 +60,9 @@ import {
   ValidationError,
 } from "../errors/index.js";
 import { runPaperBacktest } from "../paper-trading/backtest.js";
+import { PaperLiveRunner } from "../paper-trading/live.js";
 import { KrakenPaperMarketData } from "../paper-trading/market-data.js";
+import { InvalidPaperRunTransitionError } from "../paper-trading/state-machine.js";
 
 export interface PaperRouteOptions {
   /** Injetável nos testes; produção usa a Kraken pública. */
@@ -62,6 +70,12 @@ export interface PaperRouteOptions {
     KrakenPaperMarketData,
     "captureUniverse" | "fetchCandles"
   >;
+  /** Poller do live; defaults vêm do env no `buildServer`. */
+  readonly live?: {
+    readonly enabled?: boolean;
+    readonly pollIntervalMs?: number;
+  };
+  readonly now?: () => Date;
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -165,6 +179,20 @@ function runBaseDto(
   };
 }
 
+type MetricsRow = Awaited<ReturnType<PaperLedgerRepo["metricsByRun"]>>;
+
+function toMetricsDto(metrics: MetricsRow): PaperBacktestMetricsDto | null {
+  return metrics === undefined
+    ? null
+    : {
+        netReturn: num(metrics.net_return),
+        maxDrawdown: num(metrics.max_drawdown),
+        winRate: num(metrics.win_rate),
+        tradeCount: metrics.trade_count,
+        feesTotal: num(metrics.fees_total),
+      };
+}
+
 /** Run completo: métricas/equity da tabela de métricas, gaps do checkpoint. */
 async function backtestDto(
   ledger: PaperLedgerRepo,
@@ -179,16 +207,7 @@ async function backtestDto(
     { gaps?: unknown; staleAssets?: unknown } | undefined;
   return {
     ...runBaseDto(row),
-    metrics:
-      metrics === undefined
-        ? null
-        : {
-            netReturn: num(metrics.net_return),
-            maxDrawdown: num(metrics.max_drawdown),
-            winRate: num(metrics.win_rate),
-            tradeCount: metrics.trade_count,
-            feesTotal: num(metrics.fees_total),
-          },
+    metrics: toMetricsDto(metrics),
     equityCurve:
       metrics === undefined
         ? []
@@ -197,6 +216,95 @@ async function backtestDto(
     staleAssets: Array.isArray(state?.staleAssets)
       ? (state.staleAssets as string[])
       : [],
+  };
+}
+
+/** Live completo: carteira/métricas persistidas e gaps do checkpoint. */
+async function liveDto(
+  ledger: PaperLedgerRepo,
+  owner: string,
+  row: PaperRunRow,
+): Promise<PaperLiveDto> {
+  const [portfolio, holdings, metrics, checkpoint] = await Promise.all([
+    ledger.portfolioByRun(owner, row.id),
+    ledger.holdingsByRun(owner, row.id),
+    ledger.metricsByRun(owner, row.id),
+    ledger.latestCheckpoint(owner, row.id),
+  ]);
+  const state = checkpoint?.state as
+    { gaps?: unknown; staleAssets?: unknown } | undefined;
+  return {
+    id: row.id,
+    strategyVersionId: row.strategy_version_id,
+    kind: "live",
+    status: row.status,
+    interval: row.interval,
+    startingBalance: num(row.starting_balance),
+    feeBps: num(row.fee_bps),
+    slippageBps: num(row.slippage_bps),
+    dataSource: row.data_source,
+    universe: row.universe as PaperUniverseSnapshot,
+    failureReason: row.failure_reason,
+    createdAt: row.created_at.toISOString(),
+    startedAt: row.started_at?.toISOString() ?? null,
+    finishedAt: row.finished_at?.toISOString() ?? null,
+    cash: portfolio === undefined ? null : num(portfolio.cash),
+    holdings: Object.fromEntries(
+      holdings
+        .filter((holding) => num(holding.quantity) > 0)
+        .map((holding) => [holding.asset, num(holding.quantity)]),
+    ),
+    lastMarketDataAt: portfolio?.last_market_data_at?.toISOString() ?? null,
+    metrics: toMetricsDto(metrics),
+    equityCurve:
+      metrics === undefined
+        ? []
+        : (metrics.equity_curve as PaperLiveDto["equityCurve"]),
+    gaps: Array.isArray(state?.gaps) ? (state.gaps as string[]) : [],
+    staleAssets: Array.isArray(state?.staleAssets)
+      ? (state.staleAssets as string[])
+      : [],
+  };
+}
+
+async function ordersPageDto(
+  ledger: PaperLedgerRepo,
+  owner: string,
+  runId: string,
+  query: ListPaperLedgerQuery,
+  cursor: { createdAt: string; id: string } | undefined,
+): Promise<PaperLedgerPage<PaperOrderDto>> {
+  const rows = await ledger.ordersPage(owner, runId, query.limit + 1, cursor);
+  const items = rows.slice(0, query.limit);
+  const last = items.at(-1);
+  return {
+    items: items.map(toOrderDto),
+    nextCursor:
+      rows.length > query.limit && last !== undefined
+        ? encodeCursor({
+            createdAt: (last.decided_candle ?? last.created_at).toISOString(),
+            id: last.id,
+          })
+        : null,
+  };
+}
+
+async function fillsPageDto(
+  ledger: PaperLedgerRepo,
+  owner: string,
+  runId: string,
+  query: ListPaperLedgerQuery,
+  cursor: { createdAt: string; id: string } | undefined,
+): Promise<PaperLedgerPage<PaperFillDto>> {
+  const rows = await ledger.fillsPage(owner, runId, query.limit + 1, cursor);
+  const items = rows.slice(0, query.limit);
+  const last = items.at(-1);
+  return {
+    items: items.map(toFillDto),
+    nextCursor:
+      rows.length > query.limit && last !== undefined
+        ? encodeCursor({ createdAt: last.candle_ts.toISOString(), id: last.id })
+        : null,
   };
 }
 
@@ -221,6 +329,26 @@ export const paperPlugin: Plugin<PaperRouteOptions> = {
   register(server: Server, options: PaperRouteOptions = {}) {
     const market =
       options.marketData ?? new KrakenPaperMarketData(fetch, () => new Date());
+    const liveEnabled = options.live?.enabled ?? true;
+    const liveRunner = new PaperLiveRunner({
+      db: server.db,
+      marketData: market,
+      ...(options.now === undefined ? {} : { now: options.now }),
+      onError: (error) => {
+        server.log(["error", "paper"], {
+          message: error instanceof Error ? error.message : "live tick failed",
+        });
+      },
+    });
+    server.app.paperLiveRunner = liveRunner;
+    server.ext("onPreStart", async () => {
+      if (liveEnabled) {
+        await liveRunner.start(options.live?.pollIntervalMs ?? 60_000);
+      }
+    });
+    server.ext("onPreStop", async () => {
+      await liveRunner.stop();
+    });
 
     // Backtest é síncrono na requisição: `pending`/`running` além do lease
     // é órfão de processo morto. O corte de 10min protege o deploy rolante
@@ -815,27 +943,13 @@ export const paperPlugin: Plugin<PaperRouteOptions> = {
           throw new NotFoundError("backtest_not_found", "Backtest not found");
         }
         const query = request.query as unknown as ListPaperLedgerQuery;
-        const rows = await new PaperLedgerRepo(request.server.db).ordersPage(
+        return ordersPageDto(
+          new PaperLedgerRepo(request.server.db),
           owner,
           runId,
-          query.limit + 1,
+          query,
           ledgerCursor(request),
         );
-        const items = rows.slice(0, query.limit);
-        const last = items.at(-1);
-        const page: PaperLedgerPage<PaperOrderDto> = {
-          items: items.map(toOrderDto),
-          nextCursor:
-            rows.length > query.limit && last !== undefined
-              ? encodeCursor({
-                  createdAt: (
-                    last.decided_candle ?? last.created_at
-                  ).toISOString(),
-                  id: last.id,
-                })
-              : null,
-        };
-        return page;
       },
     });
 
@@ -858,25 +972,345 @@ export const paperPlugin: Plugin<PaperRouteOptions> = {
           throw new NotFoundError("backtest_not_found", "Backtest not found");
         }
         const query = request.query as unknown as ListPaperLedgerQuery;
-        const rows = await new PaperLedgerRepo(request.server.db).fillsPage(
+        return fillsPageDto(
+          new PaperLedgerRepo(request.server.db),
           owner,
           runId,
-          query.limit + 1,
+          query,
           ledgerCursor(request),
         );
-        const items = rows.slice(0, query.limit);
-        const last = items.at(-1);
-        const page: PaperLedgerPage<PaperFillDto> = {
-          items: items.map(toFillDto),
-          nextCursor:
-            rows.length > query.limit && last !== undefined
-              ? encodeCursor({
-                  createdAt: last.candle_ts.toISOString(),
-                  id: last.id,
-                })
-              : null,
+      },
+    });
+
+    // --- Live (#219): criar já liga o run; pause/resume/stop pela máquina
+    // de estados do repo. O registro de ordens/fills é o mesmo ledger.
+
+    const liveNotFound = () =>
+      new NotFoundError("live_not_found", "Live simulation not found");
+
+    async function ownedLiveRun(request: Request): Promise<PaperRunRow> {
+      const run = await new PaperRunsRepo(request.server.db).byId(
+        ownerId(request),
+        paramId(request, "live_not_found"),
+      );
+      if (run === undefined || run.kind !== "live") throw liveNotFound();
+      return run;
+    }
+
+    server.route({
+      method: "POST",
+      path: "/paper/live-simulations",
+      options: {
+        auth: "jwt",
+        tags: ["paper"],
+        validate: { payload: CreatePaperLivePayloadSchema },
+      },
+      handler: async (request, h) => {
+        const owner = ownerId(request);
+        const payload = request.payload as CreatePaperLivePayload;
+        const strategies = new PaperStrategiesRepo(request.server.db);
+        const runs = new PaperRunsRepo(request.server.db);
+        const ledger = new PaperLedgerRepo(request.server.db);
+
+        const idempotencyKey = payload.idempotencyKey?.trim() || undefined;
+        if (idempotencyKey !== undefined) {
+          const existing = await runs.byIdempotencyKey(owner, idempotencyKey);
+          if (existing !== undefined) {
+            if (existing.kind !== "live") {
+              throw new ConflictError(
+                "paper_idempotency_key_conflict",
+                "Idempotency key already used by another kind of run",
+              );
+            }
+            return h
+              .response(await liveDto(ledger, owner, existing))
+              .code(200)
+              .location(`/paper/live-simulations/${existing.id}`);
+          }
+        }
+        const version = await strategies.versionById(
+          owner,
+          payload.strategyVersionId,
+        );
+        if (version === undefined) {
+          throw new NotFoundError(
+            "paper_strategy_version_not_found",
+            "Strategy version not found",
+          );
+        }
+        const definition = version.definition as PaperStrategyDefinition;
+        const semantic = validatePaperStrategyDefinition(definition);
+        if (semantic.length > 0) {
+          throw new ValidationError(
+            "Strategy definition validation failed",
+            semantic.map((error) => ({ path: error.path, type: error.code })),
+          );
+        }
+
+        const signal = AbortSignal.timeout(30_000);
+        let universe: PaperUniverseSnapshot;
+        try {
+          universe = await market.captureUniverse(signal);
+        } catch {
+          throw new ServiceUnavailableError(
+            "paper_data_unavailable",
+            "Market data unavailable",
+            30,
+          );
+        }
+        const available = new Set(
+          universe.assets.map((asset) => asset.symbol.toUpperCase()),
+        );
+        const canonicalAssets = definition.assets.map((asset) =>
+          asset.trim().toUpperCase(),
+        );
+        if (canonicalAssets.some((asset) => !available.has(asset))) {
+          throw new ValidationError("Unsupported asset", [
+            { path: "assets", type: "unsupported_asset" },
+          ]);
+        }
+
+        const run = await runs.create(owner, {
+          strategyVersionId: version.id,
+          kind: "live",
+          interval: definition.interval,
+          startingBalance: payload.startingBalance,
+          feeBps: payload.feeBps,
+          slippageBps: payload.slippageBps,
+          universe,
+          idempotencyKey: idempotencyKey ?? randomUUID(),
+        });
+        // Replay concorrente com outros inputs: devolve o run alheio à
+        // criação sem ligar nem executar nada por cima dele.
+        const sameInputs =
+          run.kind === "live" &&
+          run.strategy_version_id === version.id &&
+          run.interval === definition.interval &&
+          num(run.starting_balance) === payload.startingBalance &&
+          num(run.fee_bps) === payload.feeBps &&
+          num(run.slippage_bps) === payload.slippageBps;
+        if (!sameInputs) {
+          if (run.kind !== "live") {
+            throw new ConflictError(
+              "paper_idempotency_key_conflict",
+              "Idempotency key already used by another kind of run",
+            );
+          }
+          return h
+            .response(await liveDto(ledger, owner, run))
+            .code(200)
+            .location(`/paper/live-simulations/${run.id}`);
+        }
+        const claimed = await runs.transition(
+          owner,
+          run.id,
+          "pending",
+          "running",
+        );
+        if (claimed === undefined) {
+          const existing = await runs.byId(owner, run.id);
+          if (existing === undefined) throw liveNotFound();
+          return h
+            .response(await liveDto(ledger, owner, existing))
+            .code(200)
+            .location(`/paper/live-simulations/${existing.id}`);
+        }
+        await ledger.initPortfolioIfAbsent(
+          owner,
+          run.id,
+          payload.startingBalance,
+        );
+        const body = await liveDto(ledger, owner, claimed);
+        if (liveEnabled) {
+          void liveRunner.tickRun(run.id).catch((error: unknown) => {
+            server.log(["error", "paper"], {
+              message:
+                error instanceof Error ? error.message : "live tick failed",
+            });
+          });
+        }
+        return h
+          .response(body)
+          .code(201)
+          .location(`/paper/live-simulations/${run.id}`);
+      },
+    });
+
+    server.route({
+      method: "GET",
+      path: "/paper/live-simulations",
+      options: {
+        auth: "jwt",
+        tags: ["paper"],
+        validate: { query: ListPaperLiveQuerySchema },
+      },
+      handler: async (request) => {
+        const query = request.query as unknown as ListPaperLiveQuery;
+        const rows = await new PaperRunsRepo(request.server.db).list(
+          ownerId(request),
+          {
+            limit: query.limit,
+            ...(query.status === undefined ? {} : { status: query.status }),
+          },
+        );
+        // Lista sem carteira/métricas: o detalhe lê o estado completo.
+        return {
+          items: rows
+            .filter((row) => row.kind === "live")
+            .map((row): PaperLiveDto => ({
+              id: row.id,
+              strategyVersionId: row.strategy_version_id,
+              kind: "live",
+              status: row.status,
+              interval: row.interval,
+              startingBalance: num(row.starting_balance),
+              feeBps: num(row.fee_bps),
+              slippageBps: num(row.slippage_bps),
+              dataSource: row.data_source,
+              universe: row.universe as PaperUniverseSnapshot,
+              failureReason: row.failure_reason,
+              createdAt: row.created_at.toISOString(),
+              startedAt: row.started_at?.toISOString() ?? null,
+              finishedAt: row.finished_at?.toISOString() ?? null,
+              cash: null,
+              holdings: {},
+              lastMarketDataAt: null,
+              metrics: null,
+              equityCurve: [],
+              gaps: [],
+              staleAssets: [],
+            })),
         };
-        return page;
+      },
+    });
+
+    server.route({
+      method: "GET",
+      path: "/paper/live-simulations/{id}",
+      options: { auth: "jwt", tags: ["paper"] },
+      handler: async (request) => {
+        const owner = ownerId(request);
+        const row = await ownedLiveRun(request);
+        return liveDto(new PaperLedgerRepo(request.server.db), owner, row);
+      },
+    });
+
+    const transitionLive =
+      (from: "running" | "paused", to: "paused" | "running" | "stopped") =>
+      async (request: Request) => {
+        const owner = ownerId(request);
+        const row = await ownedLiveRun(request);
+        let updated: PaperRunRow | undefined;
+        try {
+          updated = await new PaperRunsRepo(request.server.db).transition(
+            owner,
+            row.id,
+            from,
+            to,
+          );
+        } catch (error) {
+          if (error instanceof InvalidPaperRunTransitionError) {
+            throw new ConflictError(
+              "invalid_live_transition",
+              `Cannot move a ${row.status} simulation to ${to}`,
+            );
+          }
+          throw error;
+        }
+        if (updated === undefined) {
+          throw new ConflictError(
+            "invalid_live_transition",
+            `Cannot move a ${row.status} simulation to ${to}`,
+          );
+        }
+        const dto = await liveDto(
+          new PaperLedgerRepo(request.server.db),
+          owner,
+          updated,
+        );
+        if (to === "running" && liveEnabled) {
+          void liveRunner.tickRun(row.id).catch(() => undefined);
+        }
+        return dto;
+      };
+
+    server.route({
+      method: "POST",
+      path: "/paper/live-simulations/{id}/pause",
+      options: { auth: "jwt", tags: ["paper"] },
+      handler: transitionLive("running", "paused"),
+    });
+
+    server.route({
+      method: "POST",
+      path: "/paper/live-simulations/{id}/resume",
+      options: { auth: "jwt", tags: ["paper"] },
+      handler: transitionLive("paused", "running"),
+    });
+
+    server.route({
+      method: "POST",
+      path: "/paper/live-simulations/{id}/stop",
+      options: { auth: "jwt", tags: ["paper"] },
+      handler: async (request) => {
+        const row = await ownedLiveRun(request);
+        const dto =
+          row.status === "running"
+            ? await transitionLive("running", "stopped")(request)
+            : row.status === "paused"
+              ? await transitionLive("paused", "stopped")(request)
+              : undefined;
+        if (dto === undefined) {
+          throw new ConflictError(
+            "invalid_live_transition",
+            `Cannot move a ${row.status} simulation to stopped`,
+          );
+        }
+        return dto;
+      },
+    });
+
+    server.route({
+      method: "GET",
+      path: "/paper/live-simulations/{id}/orders",
+      options: {
+        auth: "jwt",
+        tags: ["paper"],
+        validate: { query: ListPaperLedgerQuerySchema },
+      },
+      handler: async (request) => {
+        const owner = ownerId(request);
+        const row = await ownedLiveRun(request);
+        const query = request.query as unknown as ListPaperLedgerQuery;
+        return ordersPageDto(
+          new PaperLedgerRepo(request.server.db),
+          owner,
+          row.id,
+          query,
+          ledgerCursor(request),
+        );
+      },
+    });
+
+    server.route({
+      method: "GET",
+      path: "/paper/live-simulations/{id}/fills",
+      options: {
+        auth: "jwt",
+        tags: ["paper"],
+        validate: { query: ListPaperLedgerQuerySchema },
+      },
+      handler: async (request) => {
+        const owner = ownerId(request);
+        const row = await ownedLiveRun(request);
+        const query = request.query as unknown as ListPaperLedgerQuery;
+        return fillsPageDto(
+          new PaperLedgerRepo(request.server.db),
+          owner,
+          row.id,
+          query,
+          ledgerCursor(request),
+        );
       },
     });
   },

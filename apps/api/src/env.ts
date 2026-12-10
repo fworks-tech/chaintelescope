@@ -22,6 +22,8 @@ import { resolveDatabaseUrl } from "./env-db.js";
  * @property {boolean} SCAN_DAEMON_ENABLED - Liga o poller in-process de scans.
  * @property {number} SCAN_POLL_INTERVAL_MS - Intervalo entre ticks do poller.
  * @property {number} SCAN_CONCURRENCY - Scans executados simultaneamente por processo.
+ * @property {boolean} PAPER_LIVE_ENABLED - Liga o poller in-process do paper-trading live.
+ * @property {number} PAPER_LIVE_POLL_INTERVAL_MS - Intervalo entre ticks do runner live.
  * @property {string} CORS_ORIGINS - Lista separada por vírgula de origens permitidas; `*` é recusado.
  */
 export interface Environment {
@@ -42,6 +44,8 @@ export interface Environment {
   readonly SCAN_DAEMON_ENABLED: boolean;
   readonly SCAN_POLL_INTERVAL_MS: number;
   readonly SCAN_CONCURRENCY: number;
+  readonly PAPER_LIVE_ENABLED: boolean;
+  readonly PAPER_LIVE_POLL_INTERVAL_MS: number;
   readonly CORS_ORIGINS: string;
   readonly MARKET_PROVIDER: MarketProviderSelection;
   readonly MARKET_REQUEST_TIMEOUT_SECONDS: number;
@@ -102,6 +106,8 @@ const envSchema = Joi.object<Environment>({
     .default(true),
   SCAN_POLL_INTERVAL_MS: Joi.number().integer().min(100).default(1000),
   SCAN_CONCURRENCY: Joi.number().integer().min(1).max(32).default(4),
+  PAPER_LIVE_ENABLED: Joi.boolean().truthy("true").falsy("false").default(true),
+  PAPER_LIVE_POLL_INTERVAL_MS: Joi.number().integer().min(100).default(60_000),
   CORS_ORIGINS: Joi.string()
     .default("http://localhost:3000,http://localhost:8501")
     .custom(validateCorsOrigins, "CORS allowlist"),
