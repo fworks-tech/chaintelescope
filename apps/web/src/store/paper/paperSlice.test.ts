@@ -9,6 +9,7 @@ import type {
 import { HttpApiError } from "../../api/client.js";
 import { authReducer, loginUser } from "../auth/authSlice.js";
 import {
+  createStrategy,
   createVersion,
   stopLive,
   fetchBacktest,
@@ -35,6 +36,7 @@ vi.mock("../../api/client.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/client.js")>()),
   login: vi.fn(),
   listPaperStrategies: vi.fn(),
+  createPaperStrategy: vi.fn(),
   listPaperVersions: vi.fn(),
   listPaperBacktests: vi.fn(),
   getPaperBacktest: vi.fn(),
@@ -55,6 +57,7 @@ async function loadMocks() {
   const client = await import("../../api/client.js");
   return {
     listPaperStrategies: vi.mocked(client.listPaperStrategies),
+    createPaperStrategy: vi.mocked(client.createPaperStrategy),
     listPaperVersions: vi.mocked(client.listPaperVersions),
     listPaperBacktests: vi.mocked(client.listPaperBacktests),
     getPaperBacktest: vi.mocked(client.getPaperBacktest),
@@ -278,6 +281,40 @@ describe("paper store", () => {
     });
   });
 
+  it("does not retry a write with a token refreshed across logout", async () => {
+    const { createPaperStrategy, refreshSession, logout } = await loadMocks();
+    createPaperStrategy
+      .mockRejectedValueOnce(new HttpApiError(401, "expired", "no_token"))
+      .mockResolvedValueOnce(strategy());
+    let resolveRefresh!: (value: {
+      accessToken: string;
+      expiresIn: number;
+      user: { id: string; email: string; role: "user" };
+    }) => void;
+    refreshSession.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveRefresh = resolve;
+      }),
+    );
+    logout.mockResolvedValueOnce(undefined);
+    const store = await makeAuthedStore();
+
+    const creating = store.dispatch(
+      createStrategy({ name: "Trend", description: "" }),
+    );
+    await vi.waitFor(() => expect(refreshSession).toHaveBeenCalledOnce());
+    await store.dispatch(logoutUser());
+    resolveRefresh({
+      accessToken: "new-token",
+      expiresIn: 900,
+      user: { id: "u1", email: "a@b.co", role: "user" },
+    });
+    await creating;
+
+    expect(createPaperStrategy).toHaveBeenCalledOnce();
+    expect(store.getState().auth.token).toBeNull();
+  });
+
   it("appends ledger pages by cursor per run", async () => {
     const { getPaperOrders } = await loadMocks();
     const order = {
@@ -362,6 +399,25 @@ describe("paper store hardening", () => {
       { limit: 100, cursor: "cursor-2" },
       expect.anything(),
     );
+  });
+
+  it("follows more than twenty version pages to the newest revision", async () => {
+    const { listPaperVersions } = await loadMocks();
+    listPaperVersions.mockImplementation((_token, _strategyId, args) => {
+      const page = args?.cursor === undefined ? 1 : Number(args.cursor) + 1;
+      return Promise.resolve({
+        items: [version(page)],
+        nextCursor: page < 25 ? String(page) : null,
+      });
+    });
+    const store = await makeAuthedStore();
+
+    await store.dispatch(fetchVersions("s1"));
+
+    expect(listPaperVersions).toHaveBeenCalledTimes(25);
+    expect(
+      selectVersionsFor("s1")(store.getState()).map((v) => v.versionNo),
+    ).toEqual(Array.from({ length: 25 }, (_unused, index) => index + 1));
   });
 
   it("does not overwrite a full report with the list placeholder", async () => {

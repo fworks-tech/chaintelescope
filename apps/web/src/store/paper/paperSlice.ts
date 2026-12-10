@@ -68,7 +68,7 @@ async function withToken<T>(
   api: PaperThunkApi,
   run: (token: string, signal: AbortSignal) => Promise<T>,
 ): Promise<T> {
-  const token = api.getState().auth.token;
+  const { token, epoch } = api.getState().auth;
   if (token === null) {
     throw new HttpApiError(401, "Missing authentication", "no_token");
   }
@@ -77,7 +77,16 @@ async function withToken<T>(
   } catch (err) {
     if (err instanceof HttpApiError && err.status === 401) {
       const action = await api.dispatch(refreshSession());
-      if (refreshSession.fulfilled.match(action)) {
+      // The auth reducer may ignore a refresh that resolves after logout
+      // (epoch changed), but the fulfilled action still carries its bearer.
+      // Retry only with the token the current session actually accepted.
+      const current = api.getState().auth;
+      if (
+        refreshSession.fulfilled.match(action) &&
+        !api.signal.aborted &&
+        current.epoch === epoch &&
+        current.token === action.payload.accessToken
+      ) {
         return await run(action.payload.accessToken, api.signal);
       }
     }
@@ -140,7 +149,7 @@ export const fetchVersions = thunk(
     // version, so follow cursors to the end instead of trusting page one.
     const items: PaperStrategyVersionDto[] = [];
     let cursor: string | undefined;
-    for (let page = 0; page < 20; page += 1) {
+    for (;;) {
       const result = await withToken(api, (token, signal) =>
         listVersionsRequest(token, strategyId, { limit: 100, cursor }, signal),
       );

@@ -200,6 +200,28 @@ describe("Paper hub", () => {
     );
   });
 
+  it("aborts an in-flight create when the hub unmounts", async () => {
+    const mocks = await mockReady();
+    let signal: AbortSignal | undefined;
+    mocks.createPaperStrategy.mockImplementation(
+      (_token, _payload, abortSignal) => {
+        signal = abortSignal;
+        return new Promise(() => {});
+      },
+    );
+    const { unmount } = renderPaper();
+    await screen.findByRole("link", { name: "Trend" });
+
+    fireEvent.change(screen.getByLabelText(/Strategy name/), {
+      target: { value: "New" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Create strategy" }));
+    await waitFor(() => expect(signal).toBeDefined());
+
+    unmount();
+    expect(signal?.aborted).toBe(true);
+  });
+
   it("toggles the enabled state through the API", async () => {
     const mocks = await mockReady();
     mocks.updatePaperStrategy.mockResolvedValueOnce(

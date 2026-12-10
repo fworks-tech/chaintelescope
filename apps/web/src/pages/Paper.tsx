@@ -100,9 +100,12 @@ export default function Paper(): JSX.Element {
   }, [loadAll]);
 
   const create = async () => {
-    const result = await dispatch(
+    const request = dispatch(
       createStrategy({ name: name.trim(), description: description.trim() }),
     );
+    // Tracked so unmount aborts it (including a post-401 refresh retry).
+    requests.current.push(request);
+    const result = await request;
     if (createStrategy.fulfilled.match(result)) {
       navigate(`/paper/strategies/${result.payload.id}/builder`);
     }
