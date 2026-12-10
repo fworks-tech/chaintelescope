@@ -209,3 +209,24 @@ describe("LiveDetail", () => {
     expect(await screen.findByText("900.00 USDT")).toBeInTheDocument();
   });
 });
+
+describe("LiveDetail lifecycle failures", () => {
+  it("shows the server error when Pause fails", async () => {
+    const mocks = await loadMocks();
+    mocks.getPaperLive.mockResolvedValue(live());
+    mocks.getPaperOrders.mockResolvedValue(emptyPage);
+    mocks.getPaperFills.mockResolvedValue(emptyPage);
+    mocks.pausePaperLive.mockRejectedValueOnce(
+      new HttpApiError(503, "pause down"),
+    );
+    renderDetail();
+    await screen.findByText("900.00 USDT");
+
+    fireEvent.click(screen.getByRole("button", { name: "Pause simulation" }));
+
+    expect(await screen.findByText(/pause down/)).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Pause simulation" }),
+    ).toBeEnabled();
+  });
+});

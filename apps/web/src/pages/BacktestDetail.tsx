@@ -26,7 +26,7 @@ import {
   RunAssumptions,
   UniverseDisclosure,
 } from "../components/PaperPanels.tsx";
-import { formatApiError } from "../lib/paper.ts";
+import { formatApiError, isAbortError } from "../lib/paper.ts";
 import { useAppDispatch, useAppSelector } from "../store/hooks.ts";
 import {
   fetchBacktest,
@@ -48,23 +48,37 @@ export default function BacktestDetail(): JSX.Element {
   const orders = useAppSelector(selectOrdersByRun("backtests", id ?? ""));
   const fills = useAppSelector(selectFillsByRun("backtests", id ?? ""));
   const [loadError, setLoadError] = useState<ApiError | null>(null);
+  const [ordersError, setOrdersError] = useState<ApiError | null>(null);
+  const [fillsError, setFillsError] = useState<ApiError | null>(null);
   const [attempt, setAttempt] = useState(0);
   const requests = useRef<{ abort: () => void }[]>([]);
+
+  const loadLedger = useCallback(() => {
+    if (id === undefined) return;
+    setOrdersError(null);
+    setFillsError(null);
+    const ordersReq = dispatch(fetchOrders({ kind: "backtests", runId: id }));
+    const fillsReq = dispatch(fetchFills({ kind: "backtests", runId: id }));
+    requests.current = [...requests.current, ordersReq, fillsReq];
+    void ordersReq.unwrap().catch((err: unknown) => {
+      if (!isAbortError(err)) setOrdersError(err as ApiError);
+    });
+    void fillsReq.unwrap().catch((err: unknown) => {
+      if (!isAbortError(err)) setFillsError(err as ApiError);
+    });
+  }, [dispatch, id]);
 
   const load = useCallback(() => {
     if (id === undefined) return;
     for (const req of requests.current) req.abort();
     setLoadError(null);
     const main = dispatch(fetchBacktest(id));
-    requests.current = [
-      main,
-      dispatch(fetchOrders({ kind: "backtests", runId: id })),
-      dispatch(fetchFills({ kind: "backtests", runId: id })),
-    ];
-    void main.unwrap().catch((err: ApiError) => {
-      if (err.code !== "aborted") setLoadError(err);
+    requests.current = [main];
+    void main.unwrap().catch((err: unknown) => {
+      if (!isAbortError(err)) setLoadError(err as ApiError);
     });
-  }, [dispatch, id]);
+    loadLedger();
+  }, [dispatch, id, loadLedger]);
 
   useEffect(() => {
     load();
@@ -170,9 +184,25 @@ export default function BacktestDetail(): JSX.Element {
       />
       <UniverseDisclosure universe={run.universe} dataSource={run.dataSource} />
 
+      {ordersError !== null ? (
+        <Alert
+          severity="error"
+          sx={{ mt: 2 }}
+          action={
+            <Button color="inherit" size="small" onClick={loadLedger}>
+              Retry orders
+            </Button>
+          }
+        >
+          Orders unavailable: {formatApiError(ordersError)}
+        </Alert>
+      ) : null}
       <OrdersTable
         orders={orders.items}
         nextCursor={orders.nextCursor}
+        errorMessage={
+          ordersError !== null ? "Could not load orders — retry above." : null
+        }
         onLoadMore={() => {
           if (orders.nextCursor !== null) {
             void dispatch(
@@ -185,9 +215,25 @@ export default function BacktestDetail(): JSX.Element {
           }
         }}
       />
+      {fillsError !== null ? (
+        <Alert
+          severity="error"
+          sx={{ mt: 2 }}
+          action={
+            <Button color="inherit" size="small" onClick={loadLedger}>
+              Retry fills
+            </Button>
+          }
+        >
+          Fills unavailable: {formatApiError(fillsError)}
+        </Alert>
+      ) : null}
       <FillsTable
         fills={fills.items}
         nextCursor={fills.nextCursor}
+        errorMessage={
+          fillsError !== null ? "Could not load fills — retry above." : null
+        }
         onLoadMore={() => {
           if (fills.nextCursor !== null) {
             void dispatch(

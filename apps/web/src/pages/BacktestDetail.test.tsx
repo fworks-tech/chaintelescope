@@ -164,6 +164,23 @@ describe("BacktestDetail", () => {
       ],
       nextCursor: "c2",
     });
+    mocks.getPaperOrders.mockResolvedValueOnce({
+      items: [
+        {
+          id: "o2",
+          runId: "b1",
+          side: "sell",
+          type: "market",
+          asset: "ETH",
+          quantity: 2,
+          limitPrice: null,
+          status: "filled",
+          decidedCandle: "2026-01-01T05:00:00.000Z",
+          createdAt: "2026-01-01T05:00:00.000Z",
+        },
+      ],
+      nextCursor: null,
+    });
     renderDetail();
 
     expect(await screen.findByText("+12.34%")).toBeInTheDocument();
@@ -182,6 +199,7 @@ describe("BacktestDetail", () => {
     ).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Load more orders" }));
+    expect(await screen.findByText("ETH")).toBeInTheDocument();
     await waitFor(() =>
       expect(mocks.getPaperOrders).toHaveBeenLastCalledWith(
         "tok",
@@ -207,5 +225,41 @@ describe("BacktestDetail", () => {
     expect(await screen.findByText("Backtest unavailable")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(await screen.findByText("+12.34%")).toBeInTheDocument();
+  });
+});
+
+describe("BacktestDetail ledger failures", () => {
+  it("shows an orders error with retry instead of an empty table", async () => {
+    const mocks = await loadMocks();
+    mocks.getPaperBacktest.mockResolvedValue(backtest);
+    mocks.getPaperOrders
+      .mockRejectedValueOnce(new HttpApiError(503, "down"))
+      .mockResolvedValueOnce({
+        items: [
+          {
+            id: "o1",
+            runId: "b1",
+            side: "buy",
+            type: "market",
+            asset: "BTC",
+            quantity: 0.5,
+            limitPrice: null,
+            status: "filled",
+            decidedCandle: "2026-01-01T01:00:00.000Z",
+            createdAt: "2026-01-01T01:00:00.000Z",
+          },
+        ],
+        nextCursor: null,
+      });
+    mocks.getPaperFills.mockResolvedValue(emptyPage);
+    renderDetail();
+
+    expect(await screen.findByText(/Orders unavailable/)).toBeInTheDocument();
+    expect(screen.getByText(/Could not load orders/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry orders" }));
+    expect(
+      await screen.findByRole("table", { name: "Paper orders" }),
+    ).toBeInTheDocument();
   });
 });

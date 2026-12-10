@@ -205,12 +205,15 @@ interface OrdersTableProps {
   readonly orders: readonly PaperOrderDto[];
   readonly nextCursor: string | null;
   readonly onLoadMore: () => void;
+  /** Shown instead of the empty state when the ledger request failed. */
+  readonly errorMessage?: string | null;
 }
 
 export function OrdersTable({
   orders,
   nextCursor,
   onLoadMore,
+  errorMessage,
 }: OrdersTableProps): JSX.Element {
   return (
     <Card sx={{ mt: 2 }}>
@@ -220,7 +223,7 @@ export function OrdersTable({
         </Typography>
         {orders.length === 0 ? (
           <Typography variant="body2" sx={{ mt: 1, color: "text.secondary" }}>
-            No orders yet.
+            {errorMessage ?? "No orders yet."}
           </Typography>
         ) : (
           <>
@@ -282,12 +285,15 @@ interface FillsTableProps {
   readonly fills: readonly PaperFillDto[];
   readonly nextCursor: string | null;
   readonly onLoadMore: () => void;
+  /** Shown instead of the empty state when the ledger request failed. */
+  readonly errorMessage?: string | null;
 }
 
 export function FillsTable({
   fills,
   nextCursor,
   onLoadMore,
+  errorMessage,
 }: FillsTableProps): JSX.Element {
   return (
     <Card sx={{ mt: 2 }}>
@@ -297,7 +303,7 @@ export function FillsTable({
         </Typography>
         {fills.length === 0 ? (
           <Typography variant="body2" sx={{ mt: 1, color: "text.secondary" }}>
-            No fills yet.
+            {errorMessage ?? "No fills yet."}
           </Typography>
         ) : (
           <>

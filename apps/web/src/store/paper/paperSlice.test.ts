@@ -10,6 +10,10 @@ import { HttpApiError } from "../../api/client.js";
 import { authReducer, loginUser } from "../auth/authSlice.js";
 import {
   createVersion,
+  fetchBacktest,
+  fetchBacktests,
+  fetchVersions,
+  updateStrategy,
   fetchLive,
   fetchOrders,
   fetchStrategies,
@@ -23,11 +27,17 @@ import {
   selectVersionsFor,
   submitBacktest,
 } from "./paperSlice.js";
+import { logoutUser } from "../auth/authSlice.js";
 
 vi.mock("../../api/client.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/client.js")>()),
   login: vi.fn(),
   listPaperStrategies: vi.fn(),
+  listPaperVersions: vi.fn(),
+  listPaperBacktests: vi.fn(),
+  getPaperBacktest: vi.fn(),
+  updatePaperStrategy: vi.fn(),
+  logout: vi.fn(),
   createPaperVersion: vi.fn(),
   submitPaperBacktest: vi.fn(),
   getPaperOrders: vi.fn(),
@@ -41,6 +51,11 @@ async function loadMocks() {
   const client = await import("../../api/client.js");
   return {
     listPaperStrategies: vi.mocked(client.listPaperStrategies),
+    listPaperVersions: vi.mocked(client.listPaperVersions),
+    listPaperBacktests: vi.mocked(client.listPaperBacktests),
+    getPaperBacktest: vi.mocked(client.getPaperBacktest),
+    updatePaperStrategy: vi.mocked(client.updatePaperStrategy),
+    logout: vi.mocked(client.logout),
     createPaperVersion: vi.mocked(client.createPaperVersion),
     submitPaperBacktest: vi.mocked(client.submitPaperBacktest),
     getPaperOrders: vi.mocked(client.getPaperOrders),
@@ -313,5 +328,108 @@ describe("paper store", () => {
     await store.dispatch(fetchLive("l1"));
 
     expect(selectLiveById(store.getState(), "l1")?.cash).toBe(1000);
+  });
+});
+
+describe("paper store hardening", () => {
+  it("follows the version cursor instead of stopping at page one", async () => {
+    const { listPaperVersions } = await loadMocks();
+    listPaperVersions
+      .mockResolvedValueOnce({
+        items: [version(1)],
+        nextCursor: "cursor-2",
+      })
+      .mockResolvedValueOnce({
+        items: [version(2)],
+        nextCursor: null,
+      });
+    const store = await makeAuthedStore();
+
+    await store.dispatch(fetchVersions("s1"));
+
+    expect(
+      selectVersionsFor("s1")(store.getState()).map((v) => v.versionNo),
+    ).toEqual([1, 2]);
+    expect(listPaperVersions).toHaveBeenLastCalledWith(
+      "old-token",
+      "s1",
+      { limit: 100, cursor: "cursor-2" },
+      expect.anything(),
+    );
+  });
+
+  it("does not overwrite a full report with the list placeholder", async () => {
+    const { getPaperBacktest, listPaperBacktests } = await loadMocks();
+    const full = {
+      ...backtest(),
+      metrics: {
+        netReturn: 0.1,
+        maxDrawdown: 0.02,
+        winRate: 0.5,
+        tradeCount: 2,
+        feesTotal: 3,
+      },
+      equityCurve: [
+        { timestamp: "2026-01-01T00:00:00.000Z", cash: 1000, equity: 1000 },
+      ],
+    };
+    getPaperBacktest.mockResolvedValueOnce(full);
+    listPaperBacktests.mockResolvedValueOnce({ items: [backtest()] });
+    const store = await makeAuthedStore();
+
+    await store.dispatch(fetchBacktest("b1"));
+    await store.dispatch(fetchBacktests());
+
+    const saved = (await import("./paperSlice.js")).selectBacktestById(
+      store.getState(),
+      "b1",
+    );
+    expect(saved?.metrics?.netReturn).toBe(0.1);
+    expect(saved?.equityCurve).toHaveLength(1);
+  });
+
+  it("applies overlapping mutations to different strategies independently", async () => {
+    const { listPaperStrategies, updatePaperStrategy } = await loadMocks();
+    listPaperStrategies.mockResolvedValueOnce({
+      items: [strategy("s1"), strategy("s2")],
+    });
+    const resolvers = new Map<string, (v: PaperStrategyDto) => void>();
+    updatePaperStrategy.mockImplementation(
+      (_token: string, id: string) =>
+        new Promise<PaperStrategyDto>((resolve) => {
+          resolvers.set(id, resolve);
+        }),
+    );
+    const store = await makeAuthedStore();
+    await store.dispatch(fetchStrategies());
+
+    const first = store.dispatch(
+      updateStrategy({ id: "s1", patch: { enabled: false } }),
+    );
+    const second = store.dispatch(
+      updateStrategy({ id: "s2", patch: { enabled: false } }),
+    );
+    resolvers.get("s2")!({ ...strategy("s2"), enabled: false });
+    resolvers.get("s1")!({ ...strategy("s1"), enabled: false });
+    await Promise.all([first, second]);
+
+    const byId = (await import("./paperSlice.js")).selectAllStrategies(
+      store.getState(),
+    );
+    expect(byId.map((s) => s.enabled)).toEqual([false, false]);
+  });
+
+  it("clears the private cache on logout", async () => {
+    const { listPaperStrategies, logout } = await loadMocks();
+    listPaperStrategies.mockResolvedValueOnce({ items: [strategy()] });
+    logout.mockResolvedValueOnce(undefined);
+    const store = await makeAuthedStore();
+    await store.dispatch(fetchStrategies());
+    expect(selectAllStrategies(store.getState())).toHaveLength(1);
+
+    await store.dispatch(logoutUser());
+
+    expect(selectAllStrategies(store.getState())).toEqual([]);
+    expect(selectVersionsFor("s1")(store.getState())).toEqual([]);
   });
 });

@@ -23,6 +23,7 @@ import PageHeader from "../components/PageHeader.tsx";
 import { PaperBanner } from "../components/PaperPanels.tsx";
 import {
   formatApiError,
+  isAbortError,
   formatTimestamp,
   formatUsdt,
   statusLabel,
@@ -85,8 +86,8 @@ export default function Paper(): JSX.Element {
       dispatch(fetchBacktests()),
       dispatch(fetchLiveList()),
     ];
-    void strategiesReq.unwrap().catch((err: ApiError) => {
-      if (err.code !== "aborted") setStrategiesError(err);
+    void strategiesReq.unwrap().catch((err: unknown) => {
+      if (!isAbortError(err)) setStrategiesError(err as ApiError);
     });
   }, [dispatch]);
 

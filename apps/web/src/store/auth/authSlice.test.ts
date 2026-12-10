@@ -63,14 +63,21 @@ describe("auth store", () => {
     );
   });
 
-  it("registers through the same session shape", async () => {
-    const { register } = await loadMocks();
-    register.mockResolvedValueOnce(session);
+  it("registers then signs in, because register returns no session", async () => {
+    const { register, login } = await loadMocks();
+    register.mockResolvedValueOnce(session.user);
+    login.mockResolvedValueOnce(session);
     const store = makeStore();
 
     await store.dispatch(registerUser({ email: "a@b.co", password: "pw" }));
 
+    expect(register).toHaveBeenCalledOnce();
+    expect(login).toHaveBeenCalledWith(
+      { email: "a@b.co", password: "pw" },
+      expect.anything(),
+    );
     expect(selectAccessToken(store.getState())).toBe("access-1");
+    expect(selectAuthUser(store.getState())?.email).toBe("a@b.co");
   });
 
   it("bootstraps anonymous when refresh has no cookie", async () => {
@@ -116,5 +123,75 @@ describe("auth store", () => {
       code: "invalid_credentials",
       status: 401,
     });
+  });
+});
+
+describe("auth refresh races", () => {
+  it("shares one in-flight refresh between concurrent waiters", async () => {
+    const { login, refreshSession: refresh } = await loadMocks();
+    login.mockResolvedValueOnce(session);
+    let resolveRefresh!: (v: typeof session) => void;
+    refresh.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveRefresh = resolve;
+      }),
+    );
+    const store = makeStore();
+    await store.dispatch(loginUser({ email: "a@b.co", password: "pw" }));
+
+    const first = store.dispatch(refreshSession());
+    const second = store.dispatch(refreshSession());
+    resolveRefresh({ ...session, accessToken: "access-2" });
+    await Promise.all([first, second]);
+
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(selectAccessToken(store.getState())).toBe("access-2");
+  });
+
+  it("ignores a refresh that resolves after logout", async () => {
+    const { login, logout, refreshSession: refresh } = await loadMocks();
+    login.mockResolvedValueOnce(session);
+    logout.mockResolvedValueOnce(undefined);
+    let resolveRefresh!: (v: typeof session) => void;
+    refresh.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveRefresh = resolve;
+      }),
+    );
+    const store = makeStore();
+    await store.dispatch(loginUser({ email: "a@b.co", password: "pw" }));
+
+    const refreshing = store.dispatch(refreshSession());
+    await store.dispatch(logoutUser());
+    resolveRefresh(session);
+    await refreshing;
+
+    expect(selectAccessToken(store.getState())).toBeNull();
+    expect(selectAuthUser(store.getState())).toBeNull();
+  });
+
+  it("preserves the session on a transport refresh failure", async () => {
+    const { login, refreshSession: refresh } = await loadMocks();
+    login.mockResolvedValueOnce(session);
+    refresh.mockRejectedValueOnce(new TypeError("fetch failed"));
+    const store = makeStore();
+    await store.dispatch(loginUser({ email: "a@b.co", password: "pw" }));
+
+    await store.dispatch(refreshSession());
+
+    expect(selectAccessToken(store.getState())).toBe("access-1");
+    expect(store.getState().auth.error).toMatchObject({ code: "network" });
+  });
+
+  it("clears the session on an explicit 401 refresh rejection", async () => {
+    const { login, refreshSession: refresh } = await loadMocks();
+    login.mockResolvedValueOnce(session);
+    refresh.mockRejectedValueOnce(new HttpApiError(401, "dead", "no_token"));
+    const store = makeStore();
+    await store.dispatch(loginUser({ email: "a@b.co", password: "pw" }));
+
+    await store.dispatch(refreshSession());
+
+    expect(selectAccessToken(store.getState())).toBeNull();
   });
 });

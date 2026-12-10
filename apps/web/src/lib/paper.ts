@@ -165,3 +165,14 @@ export function formatApiError(error: ApiError): string {
     .join("; ");
   return `${base} — ${details}`;
 }
+
+/**
+ * RTK `unwrap()` rejects aborted thunks with an AbortError-shaped object
+ * that carries no `code` in some versions — accept either marker so a
+ * superseded request never paints a load error over its replacement.
+ */
+export function isAbortError(err: unknown): boolean {
+  if (typeof err !== "object" || err === null) return false;
+  const e = err as { code?: unknown; name?: unknown };
+  return e.code === "aborted" || e.name === "AbortError";
+}

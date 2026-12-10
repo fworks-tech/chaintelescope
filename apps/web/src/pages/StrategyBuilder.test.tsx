@@ -268,3 +268,30 @@ describe("StrategyBuilder", () => {
     expect(await screen.findByLabelText("Indicator 1 id")).toBeInTheDocument();
   });
 });
+
+describe("StrategyBuilder submission guards", () => {
+  it("ignores a second Save activation while the first is pending", async () => {
+    const mocks = await loadMocks();
+    mocks.listPaperStrategies.mockResolvedValue({ items: [] });
+    mocks.listPaperVersions.mockResolvedValue({
+      items: [version(1)],
+      nextCursor: null,
+    });
+    let resolveSave!: (v: PaperStrategyVersionDto) => void;
+    mocks.createPaperVersion.mockReturnValueOnce(
+      new Promise<PaperStrategyVersionDto>((resolve) => {
+        resolveSave = resolve;
+      }),
+    );
+    renderBuilder();
+    await screen.findByLabelText("Indicator 1 id");
+
+    const save = screen.getByRole("button", { name: "Save new version" });
+    fireEvent.click(save);
+    fireEvent.click(save);
+    resolveSave(version(2));
+
+    expect(await screen.findByText(/Saved as version 2/)).toBeInTheDocument();
+    expect(mocks.createPaperVersion).toHaveBeenCalledOnce();
+  });
+});

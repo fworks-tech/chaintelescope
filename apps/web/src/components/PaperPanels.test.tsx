@@ -84,6 +84,21 @@ describe("PaperPanels", () => {
     expect(screen.getByText(/0\.10%/)).toBeInTheDocument();
   });
 
+  it("shows the failure message instead of empty when the ledger failed", () => {
+    render(
+      <OrdersTable
+        orders={[]}
+        nextCursor={null}
+        onLoadMore={vi.fn()}
+        errorMessage="Could not load orders — retry above."
+      />,
+    );
+    expect(
+      screen.getByText("Could not load orders — retry above."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("No orders yet.")).not.toBeInTheDocument();
+  });
+
   it("renders orders and loads more through the cursor callback", () => {
     const onLoadMore = vi.fn();
     render(

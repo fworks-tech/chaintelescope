@@ -119,8 +119,9 @@ describe("Login", () => {
   });
 
   it("registers in create-account mode", async () => {
-    const { register } = await loadMocks();
-    register.mockResolvedValueOnce(session);
+    const { register, login } = await loadMocks();
+    register.mockResolvedValueOnce(session.user);
+    login.mockResolvedValueOnce(session);
     renderLogin();
 
     fireEvent.click(

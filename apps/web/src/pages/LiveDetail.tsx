@@ -39,6 +39,7 @@ import StatTile from "../components/StatTile.tsx";
 import {
   failureReasonLabel,
   formatApiError,
+  isAbortError,
   formatQuantity,
   formatTimestamp,
   formatUsdt,
@@ -72,16 +73,29 @@ export default function LiveDetail(): JSX.Element {
   );
   const fills = useAppSelector(selectFillsByRun("live-simulations", id ?? ""));
   const [loadError, setLoadError] = useState<ApiError | null>(null);
+  const [ordersError, setOrdersError] = useState<ApiError | null>(null);
+  const [fillsError, setFillsError] = useState<ApiError | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const requests = useRef<{ abort: () => void }[]>([]);
 
   const loadLedger = useCallback(() => {
     if (id === undefined) return;
-    requests.current = [
-      ...requests.current,
-      dispatch(fetchOrders({ kind: "live-simulations", runId: id })),
-      dispatch(fetchFills({ kind: "live-simulations", runId: id })),
-    ];
+    setOrdersError(null);
+    setFillsError(null);
+    const ordersReq = dispatch(
+      fetchOrders({ kind: "live-simulations", runId: id }),
+    );
+    const fillsReq = dispatch(
+      fetchFills({ kind: "live-simulations", runId: id }),
+    );
+    requests.current = [...requests.current, ordersReq, fillsReq];
+    void ordersReq.unwrap().catch((err: unknown) => {
+      if (!isAbortError(err)) setOrdersError(err as ApiError);
+    });
+    void fillsReq.unwrap().catch((err: unknown) => {
+      if (!isAbortError(err)) setFillsError(err as ApiError);
+    });
   }, [dispatch, id]);
 
   const load = useCallback(() => {
@@ -91,8 +105,8 @@ export default function LiveDetail(): JSX.Element {
     setLoadError(null);
     const main = dispatch(fetchLive(id));
     requests.current = [main];
-    void main.unwrap().catch((err: ApiError) => {
-      if (err.code !== "aborted") setLoadError(err);
+    void main.unwrap().catch((err: unknown) => {
+      if (!isAbortError(err)) setLoadError(err as ApiError);
     });
     loadLedger();
   }, [dispatch, id, loadLedger]);
@@ -106,16 +120,27 @@ export default function LiveDetail(): JSX.Element {
   }, [load, attempt]);
 
   // The runner ticks server-side; reflect its writes without a manual reload
-  // while the simulation is active. Paused/stopped runs stay still.
+  // while the simulation is active. Paused/stopped runs stay still. Ledger
+  // buckets refresh too — unless the user paginated past page one, which a
+  // first-page refetch would truncate (manual Refresh still reloads page 1).
   const liveStatus = run?.status;
+  const ordersLenRef = useRef(0);
+  const fillsLenRef = useRef(0);
+  useEffect(() => {
+    ordersLenRef.current = orders.items.length;
+    fillsLenRef.current = fills.items.length;
+  }, [orders.items.length, fills.items.length]);
   useEffect(() => {
     if (id === undefined) return;
     if (liveStatus !== "running" && liveStatus !== "paused") return;
     const timer = setInterval(() => {
       void dispatch(fetchLive(id));
+      if (ordersLenRef.current <= 50 && fillsLenRef.current <= 50) {
+        loadLedger();
+      }
     }, REFRESH_MS);
     return () => clearInterval(timer);
-  }, [dispatch, id, liveStatus]);
+  }, [dispatch, id, liveStatus, loadLedger]);
 
   if (id === undefined) return <></>;
 
@@ -159,6 +184,25 @@ export default function LiveDetail(): JSX.Element {
     );
   }
 
+  const runLifecycle = async (
+    thunkAction: typeof pauseLive | typeof resumeLive | typeof stopLive,
+  ) => {
+    setActionError(null);
+    const result = await dispatch(thunkAction(id));
+    const rejected =
+      pauseLive.rejected.match(result) ||
+      resumeLive.rejected.match(result) ||
+      stopLive.rejected.match(result);
+    if (rejected) {
+      const payload = (result as { payload?: ApiError }).payload;
+      setActionError(
+        formatApiError(
+          payload ?? { code: "network", message: "API unreachable" },
+        ),
+      );
+    }
+  };
+
   const holdings = Object.entries(run.holdings).filter(([, qty]) => qty > 0);
   const isRunning = run.status === "running";
   const isPaused = run.status === "paused";
@@ -197,18 +241,23 @@ export default function LiveDetail(): JSX.Element {
         </Alert>
       ) : null}
 
+      {actionError !== null ? (
+        <Alert severity="error" sx={{ mb: 2 }}>
+          {actionError}
+        </Alert>
+      ) : null}
       <Stack direction="row" spacing={1} sx={{ mb: 2, flexWrap: "wrap" }}>
         <Button
           variant="outlined"
           disabled={!isRunning}
-          onClick={() => void dispatch(pauseLive(id))}
+          onClick={() => void runLifecycle(pauseLive)}
         >
           Pause simulation
         </Button>
         <Button
           variant="outlined"
           disabled={!isPaused}
-          onClick={() => void dispatch(resumeLive(id))}
+          onClick={() => void runLifecycle(resumeLive)}
         >
           Resume simulation
         </Button>
@@ -216,7 +265,7 @@ export default function LiveDetail(): JSX.Element {
           variant="outlined"
           color="error"
           disabled={!isRunning && !isPaused}
-          onClick={() => void dispatch(stopLive(id))}
+          onClick={() => void runLifecycle(stopLive)}
         >
           Stop simulation
         </Button>
@@ -301,9 +350,25 @@ export default function LiveDetail(): JSX.Element {
       />
       <UniverseDisclosure universe={run.universe} dataSource={run.dataSource} />
 
+      {ordersError !== null ? (
+        <Alert
+          severity="error"
+          sx={{ mt: 2 }}
+          action={
+            <Button color="inherit" size="small" onClick={loadLedger}>
+              Retry orders
+            </Button>
+          }
+        >
+          Orders unavailable: {formatApiError(ordersError)}
+        </Alert>
+      ) : null}
       <OrdersTable
         orders={orders.items}
         nextCursor={orders.nextCursor}
+        errorMessage={
+          ordersError !== null ? "Could not load orders — retry above." : null
+        }
         onLoadMore={() => {
           if (orders.nextCursor !== null) {
             void dispatch(
@@ -316,9 +381,25 @@ export default function LiveDetail(): JSX.Element {
           }
         }}
       />
+      {fillsError !== null ? (
+        <Alert
+          severity="error"
+          sx={{ mt: 2 }}
+          action={
+            <Button color="inherit" size="small" onClick={loadLedger}>
+              Retry fills
+            </Button>
+          }
+        >
+          Fills unavailable: {formatApiError(fillsError)}
+        </Alert>
+      ) : null}
       <FillsTable
         fills={fills.items}
         nextCursor={fills.nextCursor}
+        errorMessage={
+          fillsError !== null ? "Could not load fills — retry above." : null
+        }
         onLoadMore={() => {
           if (fills.nextCursor !== null) {
             void dispatch(

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type JSX } from "react";
+import { useEffect, useMemo, useRef, useState, type JSX } from "react";
 import {
   Alert,
   AlertTitle,
@@ -32,6 +32,7 @@ import {
   defaultDefinition,
   formatApiError,
   formatTimestamp,
+  isAbortError,
 } from "../lib/paper.ts";
 import { useAppDispatch, useAppSelector } from "../store/hooks.ts";
 import {
@@ -74,6 +75,22 @@ export default function StrategyBuilder(): JSX.Element {
   const [loadError, setLoadError] = useState<ApiError | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [pendingAction, setPendingAction] = useState<string | null>(null);
+  const pendingRef = useRef(false);
+
+  // Synchronous ref guard: a second activation in the same tick cannot
+  // double-create versions/runs (server mints fresh idempotency keys).
+  const guard = async (key: string, run: () => Promise<void>) => {
+    if (pendingRef.current) return;
+    pendingRef.current = true;
+    setPendingAction(key);
+    try {
+      await run();
+    } finally {
+      pendingRef.current = false;
+      setPendingAction(null);
+    }
+  };
 
   const now = useMemo(() => new Date(), []);
   const [dateFrom, setDateFrom] = useState(() =>
@@ -101,8 +118,8 @@ export default function StrategyBuilder(): JSX.Element {
         setCurrentVersion(latest ?? null);
         setDefinition(latest?.definition ?? defaultDefinition());
       })
-      .catch((err: ApiError) => {
-        if (err.code !== "aborted") setLoadError(err);
+      .catch((err: unknown) => {
+        if (!isAbortError(err)) setLoadError(err as ApiError);
       });
     return () => request.abort();
   }, [dispatch, strategyId, attempt]);
@@ -181,10 +198,10 @@ export default function StrategyBuilder(): JSX.Element {
       Number.isNaN(to.getTime()) ||
       from >= to ||
       to.getTime() - from.getTime() >
-        MAX_CANDLES * INTERVAL_MS[definition.interval]
+        MAX_CANDLES * INTERVAL_MS[currentVersion.definition.interval]
     ) {
       setActionError(
-        `Date range must be positive and within ${MAX_CANDLES} candles of the selected interval.`,
+        `Date range must be positive and within ${MAX_CANDLES} candles of the saved version's interval.`,
       );
       return;
     }
@@ -329,8 +346,8 @@ export default function StrategyBuilder(): JSX.Element {
             >
               <Button
                 variant="contained"
-                disabled={errors.length > 0}
-                onClick={() => void saveVersion()}
+                disabled={errors.length > 0 || pendingAction !== null}
+                onClick={() => void guard("save", saveVersion)}
               >
                 Save new version
               </Button>
@@ -382,7 +399,7 @@ export default function StrategyBuilder(): JSX.Element {
             component="form"
             onSubmit={(e) => {
               e.preventDefault();
-              void runBacktest();
+              void guard("backtest", runBacktest);
             }}
           >
             <TextField
@@ -434,7 +451,7 @@ export default function StrategyBuilder(): JSX.Element {
             <Button
               type="submit"
               variant="contained"
-              disabled={currentVersion === null}
+              disabled={currentVersion === null || pendingAction !== null}
             >
               Run backtest
             </Button>
@@ -458,7 +475,7 @@ export default function StrategyBuilder(): JSX.Element {
             component="form"
             onSubmit={(e) => {
               e.preventDefault();
-              void startLive();
+              void guard("live", startLive);
             }}
           >
             <TextField
@@ -494,7 +511,7 @@ export default function StrategyBuilder(): JSX.Element {
             <Button
               type="submit"
               variant="contained"
-              disabled={currentVersion === null}
+              disabled={currentVersion === null || pendingAction !== null}
             >
               Start live simulation
             </Button>

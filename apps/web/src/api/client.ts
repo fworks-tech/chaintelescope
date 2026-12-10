@@ -414,12 +414,15 @@ export function uploadScan(
   });
 }
 
-/** Register; the refresh token arrives in the HttpOnly `/auth` cookie. */
+/**
+ * Register returns the created user only (201) — no session, no cookie.
+ * Callers sign in afterwards with the same credentials (see authSlice).
+ */
 export function register(
   payload: RegisterPayload,
   signal?: AbortSignal,
-): Promise<AuthSessionResponse> {
-  return nodeJson<AuthSessionResponse>("/auth/register", {
+): Promise<AuthUser> {
+  return nodeJson<AuthUser>("/auth/register", {
     method: "POST",
     body: payload,
     signal,

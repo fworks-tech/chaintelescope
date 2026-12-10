@@ -41,7 +41,13 @@ import {
   type ApiError,
   type PaperLedgerKind,
 } from "../../api/client.js";
-import { refreshSession, type AuthState } from "../auth/authSlice.js";
+import {
+  loginUser,
+  logoutUser,
+  refreshSession,
+  registerUser,
+  type AuthState,
+} from "../auth/authSlice.js";
 
 interface PaperRootState {
   readonly auth: AuthState;
@@ -130,10 +136,19 @@ export const deleteStrategy = thunk(
 export const fetchVersions = thunk(
   "paper/fetchVersions",
   async (api, strategyId: string) => {
-    const page = await withToken(api, (token, signal) =>
-      listVersionsRequest(token, strategyId, { limit: 100 }, signal),
-    );
-    return { strategyId, items: page.items };
+    // The endpoint pages ascending from v1; the builder needs the newest
+    // version, so follow cursors to the end instead of trusting page one.
+    const items: PaperStrategyVersionDto[] = [];
+    let cursor: string | undefined;
+    for (let page = 0; page < 20; page += 1) {
+      const result = await withToken(api, (token, signal) =>
+        listVersionsRequest(token, strategyId, { limit: 100, cursor }, signal),
+      );
+      items.push(...result.items);
+      if (result.nextCursor === null) break;
+      cursor = result.nextCursor;
+    }
+    return { strategyId, items };
   },
 );
 
@@ -232,13 +247,7 @@ const backtestsAdapter = createEntityAdapter<PaperBacktestDto>();
 const liveAdapter = createEntityAdapter<PaperLiveDto>();
 
 type PaperOp =
-  | "strategies"
-  | "versions"
-  | "backtest"
-  | "live"
-  | "orders"
-  | "fills"
-  | "mutate";
+  "strategies" | "versions" | "backtest" | "live" | "orders" | "fills";
 
 interface LedgerBucket<T> {
   items: T[];
@@ -253,33 +262,100 @@ interface PaperFullState {
   status: "idle" | "loading" | "error";
   error: ApiError | null;
   activeOps: Record<PaperOp, string | null>;
+  /** In-flight mutation requestIds: independent mutations never cancel each other. */
+  activeMutations: string[];
+  /** Latest fetchLive requestId per run; lifecycle writes invalidate older reads. */
+  liveReads: Record<string, string>;
+  /** Owner the cache was built for; a different sign-in resets it. */
+  sessionUserId: string | null;
   versionsByStrategy: Record<string, PaperStrategyVersionDto[]>;
   ordersByRun: Record<string, LedgerBucket<PaperOrderDto>>;
   fillsByRun: Record<string, LedgerBucket<PaperFillDto>>;
 }
 
-const initialState: PaperFullState = {
-  strategies: strategiesAdapter.getInitialState(),
-  backtests: backtestsAdapter.getInitialState(),
-  live: liveAdapter.getInitialState(),
-  status: "idle",
-  error: null,
-  activeOps: {
-    strategies: null,
-    versions: null,
-    backtest: null,
-    live: null,
-    orders: null,
-    fills: null,
-    mutate: null,
-  },
-  versionsByStrategy: {},
-  ordersByRun: {},
-  fillsByRun: {},
-};
+function freshState(sessionUserId: string | null = null): PaperFullState {
+  return {
+    strategies: strategiesAdapter.getInitialState(),
+    backtests: backtestsAdapter.getInitialState(),
+    live: liveAdapter.getInitialState(),
+    status: "idle",
+    error: null,
+    activeOps: {
+      strategies: null,
+      versions: null,
+      backtest: null,
+      live: null,
+      orders: null,
+      fills: null,
+    },
+    activeMutations: [],
+    liveReads: {},
+    sessionUserId,
+    versionsByStrategy: {},
+    ordersByRun: {},
+    fillsByRun: {},
+  };
+}
 
+const initialState: PaperFullState = freshState();
+
+function resetPaperState(
+  state: Draft<PaperFullState>,
+  sessionUserId: string | null,
+): void {
+  const fresh = freshState(sessionUserId);
+  state.strategies = fresh.strategies as unknown as typeof state.strategies;
+  state.backtests = fresh.backtests as unknown as typeof state.backtests;
+  state.live = fresh.live as unknown as typeof state.live;
+  state.status = fresh.status;
+  state.error = fresh.error;
+  state.activeOps = fresh.activeOps;
+  state.activeMutations = fresh.activeMutations;
+  state.liveReads = fresh.liveReads;
+  state.sessionUserId = fresh.sessionUserId;
+  state.versionsByStrategy =
+    fresh.versionsByStrategy as unknown as typeof state.versionsByStrategy;
+  state.ordersByRun = fresh.ordersByRun;
+  state.fillsByRun = fresh.fillsByRun;
+}
+
+function isAnyActive(state: Draft<PaperFullState>): boolean {
+  return (
+    Object.values(state.activeOps).some((id) => id !== null) ||
+    state.activeMutations.length > 0
+  );
+}
 function isOpActive(state: Draft<PaperFullState>): boolean {
-  return Object.values(state.activeOps).some((id) => id !== null);
+  return isAnyActive(state);
+}
+
+function startMutation(state: Draft<PaperFullState>, requestId: string): void {
+  state.status = "loading";
+  state.error = null;
+  state.activeMutations.push(requestId);
+}
+function settleMutation(state: Draft<PaperFullState>, requestId: string): void {
+  state.activeMutations = state.activeMutations.filter(
+    (id) => id !== requestId,
+  );
+  if (!isAnyActive(state)) state.status = "idle";
+}
+function failMutation(
+  state: Draft<PaperFullState>,
+  requestId: string,
+  aborted: boolean,
+  error: ApiError | undefined,
+): void {
+  if (!state.activeMutations.includes(requestId)) return;
+  state.activeMutations = state.activeMutations.filter(
+    (id) => id !== requestId,
+  );
+  if (aborted) {
+    if (!isAnyActive(state)) state.status = "idle";
+    return;
+  }
+  state.status = "error";
+  state.error = error ?? { code: "network", message: "API unreachable" };
 }
 function startOp(
   state: Draft<PaperFullState>,
@@ -354,7 +430,10 @@ const paperSlice = createSlice({
       .addCase(fetchBacktest.rejected, onRejected("backtest"))
       .addCase(fetchBacktests.pending, onPending("backtest"))
       .addCase(fetchBacktests.rejected, onRejected("backtest"))
-      .addCase(fetchLive.pending, onPending("live"))
+      .addCase(fetchLive.pending, (state, action) => {
+        startOp(state, "live", action.meta.requestId);
+        state.liveReads[action.meta.arg] = action.meta.requestId;
+      })
       .addCase(fetchLive.rejected, onRejected("live"))
       .addCase(fetchLiveList.pending, onPending("live"))
       .addCase(fetchLiveList.rejected, onRejected("live"))
@@ -362,24 +441,105 @@ const paperSlice = createSlice({
       .addCase(fetchOrders.rejected, onRejected("orders"))
       .addCase(fetchFills.pending, onPending("fills"))
       .addCase(fetchFills.rejected, onRejected("fills"))
-      .addCase(createStrategy.pending, onPending("mutate"))
-      .addCase(createStrategy.rejected, onRejected("mutate"))
-      .addCase(updateStrategy.pending, onPending("mutate"))
-      .addCase(updateStrategy.rejected, onRejected("mutate"))
-      .addCase(deleteStrategy.pending, onPending("mutate"))
-      .addCase(deleteStrategy.rejected, onRejected("mutate"))
-      .addCase(createVersion.pending, onPending("mutate"))
-      .addCase(createVersion.rejected, onRejected("mutate"))
-      .addCase(submitBacktest.pending, onPending("mutate"))
-      .addCase(submitBacktest.rejected, onRejected("mutate"))
-      .addCase(createLive.pending, onPending("mutate"))
-      .addCase(createLive.rejected, onRejected("mutate"))
-      .addCase(pauseLive.pending, onPending("mutate"))
-      .addCase(pauseLive.rejected, onRejected("mutate"))
-      .addCase(resumeLive.pending, onPending("mutate"))
-      .addCase(resumeLive.rejected, onRejected("mutate"))
-      .addCase(stopLive.pending, onPending("mutate"))
-      .addCase(stopLive.rejected, onRejected("mutate"));
+      .addCase(createStrategy.pending, (state, action) =>
+        startMutation(state, action.meta.requestId),
+      )
+      .addCase(createStrategy.rejected, (state, action) =>
+        failMutation(
+          state,
+          action.meta.requestId,
+          action.meta.aborted,
+          action.payload,
+        ),
+      )
+      .addCase(updateStrategy.pending, (state, action) =>
+        startMutation(state, action.meta.requestId),
+      )
+      .addCase(updateStrategy.rejected, (state, action) =>
+        failMutation(
+          state,
+          action.meta.requestId,
+          action.meta.aborted,
+          action.payload,
+        ),
+      )
+      .addCase(deleteStrategy.pending, (state, action) =>
+        startMutation(state, action.meta.requestId),
+      )
+      .addCase(deleteStrategy.rejected, (state, action) =>
+        failMutation(
+          state,
+          action.meta.requestId,
+          action.meta.aborted,
+          action.payload,
+        ),
+      )
+      .addCase(createVersion.pending, (state, action) =>
+        startMutation(state, action.meta.requestId),
+      )
+      .addCase(createVersion.rejected, (state, action) =>
+        failMutation(
+          state,
+          action.meta.requestId,
+          action.meta.aborted,
+          action.payload,
+        ),
+      )
+      .addCase(submitBacktest.pending, (state, action) =>
+        startMutation(state, action.meta.requestId),
+      )
+      .addCase(submitBacktest.rejected, (state, action) =>
+        failMutation(
+          state,
+          action.meta.requestId,
+          action.meta.aborted,
+          action.payload,
+        ),
+      )
+      .addCase(createLive.pending, (state, action) =>
+        startMutation(state, action.meta.requestId),
+      )
+      .addCase(createLive.rejected, (state, action) =>
+        failMutation(
+          state,
+          action.meta.requestId,
+          action.meta.aborted,
+          action.payload,
+        ),
+      )
+      .addCase(pauseLive.pending, (state, action) =>
+        startMutation(state, action.meta.requestId),
+      )
+      .addCase(pauseLive.rejected, (state, action) =>
+        failMutation(
+          state,
+          action.meta.requestId,
+          action.meta.aborted,
+          action.payload,
+        ),
+      )
+      .addCase(resumeLive.pending, (state, action) =>
+        startMutation(state, action.meta.requestId),
+      )
+      .addCase(resumeLive.rejected, (state, action) =>
+        failMutation(
+          state,
+          action.meta.requestId,
+          action.meta.aborted,
+          action.payload,
+        ),
+      )
+      .addCase(stopLive.pending, (state, action) =>
+        startMutation(state, action.meta.requestId),
+      )
+      .addCase(stopLive.rejected, (state, action) =>
+        failMutation(
+          state,
+          action.meta.requestId,
+          action.meta.aborted,
+          action.payload,
+        ),
+      );
 
     builder
       .addCase(fetchStrategies.fulfilled, (state, action) => {
@@ -403,19 +563,55 @@ const paperSlice = createSlice({
       })
       .addCase(fetchBacktests.fulfilled, (state, action) => {
         if (state.activeOps.backtest !== action.meta.requestId) return;
-        backtestsAdapter.setAll(state.backtests, action.payload.items);
+        // List rows carry placeholder report fields; never overwrite a full
+        // report that was already loaded for the same run.
+        const merged = action.payload.items.map((item) => {
+          const existing = state.backtests.entities[item.id];
+          return existing !== undefined &&
+            (existing.metrics !== null || existing.equityCurve.length > 0)
+            ? {
+                ...item,
+                metrics: existing.metrics,
+                equityCurve: existing.equityCurve,
+                gaps: existing.gaps,
+                staleAssets: existing.staleAssets,
+              }
+            : item;
+        });
+        backtestsAdapter.setAll(state.backtests, merged);
         state.error = null;
         settleOp(state, "backtest");
       })
       .addCase(fetchLive.fulfilled, (state, action) => {
         if (state.activeOps.live !== action.meta.requestId) return;
+        // A lifecycle acknowledgement after this read started invalidates it.
+        if (state.liveReads[action.payload.id] !== action.meta.requestId)
+          return;
         liveAdapter.upsertOne(state.live, action.payload);
         state.error = null;
         settleOp(state, "live");
       })
       .addCase(fetchLiveList.fulfilled, (state, action) => {
         if (state.activeOps.live !== action.meta.requestId) return;
-        liveAdapter.setAll(state.live, action.payload.items);
+        const merged = action.payload.items.map((item) => {
+          const existing = state.live.entities[item.id];
+          return existing !== undefined &&
+            (existing.cash !== null ||
+              existing.metrics !== null ||
+              existing.equityCurve.length > 0)
+            ? {
+                ...item,
+                cash: existing.cash,
+                holdings: existing.holdings,
+                lastMarketDataAt: existing.lastMarketDataAt,
+                metrics: existing.metrics,
+                equityCurve: existing.equityCurve,
+                gaps: existing.gaps,
+                staleAssets: existing.staleAssets,
+              }
+            : item;
+        });
+        liveAdapter.setAll(state.live, merged);
         state.error = null;
         settleOp(state, "live");
       })
@@ -449,26 +645,26 @@ const paperSlice = createSlice({
         settleOp(state, "fills");
       })
       .addCase(createStrategy.fulfilled, (state, action) => {
-        if (state.activeOps.mutate !== action.meta.requestId) return;
+        if (!state.activeMutations.includes(action.meta.requestId)) return;
         strategiesAdapter.upsertOne(state.strategies, action.payload);
         state.error = null;
-        settleOp(state, "mutate");
+        settleMutation(state, action.meta.requestId);
       })
       .addCase(updateStrategy.fulfilled, (state, action) => {
-        if (state.activeOps.mutate !== action.meta.requestId) return;
+        if (!state.activeMutations.includes(action.meta.requestId)) return;
         strategiesAdapter.upsertOne(state.strategies, action.payload);
         state.error = null;
-        settleOp(state, "mutate");
+        settleMutation(state, action.meta.requestId);
       })
       .addCase(deleteStrategy.fulfilled, (state, action) => {
-        if (state.activeOps.mutate !== action.meta.requestId) return;
+        if (!state.activeMutations.includes(action.meta.requestId)) return;
         strategiesAdapter.removeOne(state.strategies, action.payload);
         delete state.versionsByStrategy[action.payload];
         state.error = null;
-        settleOp(state, "mutate");
+        settleMutation(state, action.meta.requestId);
       })
       .addCase(createVersion.fulfilled, (state, action) => {
-        if (state.activeOps.mutate !== action.meta.requestId) return;
+        if (!state.activeMutations.includes(action.meta.requestId)) return;
         const list = state.versionsByStrategy[action.payload.strategyId] ?? [];
         const rest = list.filter((v) => v.id !== action.payload.id);
         state.versionsByStrategy[action.payload.strategyId] = [
@@ -478,37 +674,65 @@ const paperSlice = createSlice({
           (a, b) => a.versionNo - b.versionNo,
         ) as unknown as Draft<PaperStrategyVersionDto>[];
         state.error = null;
-        settleOp(state, "mutate");
+        settleMutation(state, action.meta.requestId);
       })
       .addCase(submitBacktest.fulfilled, (state, action) => {
-        if (state.activeOps.mutate !== action.meta.requestId) return;
+        if (!state.activeMutations.includes(action.meta.requestId)) return;
         backtestsAdapter.upsertOne(state.backtests, action.payload);
         state.error = null;
-        settleOp(state, "mutate");
+        settleMutation(state, action.meta.requestId);
       })
       .addCase(createLive.fulfilled, (state, action) => {
-        if (state.activeOps.mutate !== action.meta.requestId) return;
+        if (!state.activeMutations.includes(action.meta.requestId)) return;
         liveAdapter.upsertOne(state.live, action.payload);
         state.error = null;
-        settleOp(state, "mutate");
+        settleMutation(state, action.meta.requestId);
       })
       .addCase(pauseLive.fulfilled, (state, action) => {
-        if (state.activeOps.mutate !== action.meta.requestId) return;
+        if (!state.activeMutations.includes(action.meta.requestId)) return;
+        delete state.liveReads[action.payload.id];
+        state.activeOps.live = null;
         liveAdapter.upsertOne(state.live, action.payload);
         state.error = null;
-        settleOp(state, "mutate");
+        settleMutation(state, action.meta.requestId);
       })
       .addCase(resumeLive.fulfilled, (state, action) => {
-        if (state.activeOps.mutate !== action.meta.requestId) return;
+        if (!state.activeMutations.includes(action.meta.requestId)) return;
+        delete state.liveReads[action.payload.id];
+        state.activeOps.live = null;
         liveAdapter.upsertOne(state.live, action.payload);
         state.error = null;
-        settleOp(state, "mutate");
+        settleMutation(state, action.meta.requestId);
       })
       .addCase(stopLive.fulfilled, (state, action) => {
-        if (state.activeOps.mutate !== action.meta.requestId) return;
+        if (!state.activeMutations.includes(action.meta.requestId)) return;
+        delete state.liveReads[action.payload.id];
+        state.activeOps.live = null;
         liveAdapter.upsertOne(state.live, action.payload);
         state.error = null;
-        settleOp(state, "mutate");
+        settleMutation(state, action.meta.requestId);
+      })
+      // Private cache belongs to one account: logout (and a fresh explicit
+      // sign-in) drops it, and a refresh answering for a different user
+      // resets instead of leaking the previous account's reports.
+      .addCase(logoutUser.pending, (state) => {
+        resetPaperState(state, null);
+      })
+      .addCase(loginUser.fulfilled, (state, action) => {
+        resetPaperState(state, action.payload.user.id);
+      })
+      .addCase(registerUser.fulfilled, (state, action) => {
+        resetPaperState(state, action.payload.user.id);
+      })
+      .addCase(refreshSession.fulfilled, (state, action) => {
+        if (
+          state.sessionUserId !== null &&
+          state.sessionUserId !== action.payload.user.id
+        ) {
+          resetPaperState(state, action.payload.user.id);
+          return;
+        }
+        state.sessionUserId = action.payload.user.id;
       });
   },
 });

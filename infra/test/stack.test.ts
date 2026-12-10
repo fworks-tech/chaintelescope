@@ -22,15 +22,12 @@ beforeAll(() => {
   const jobs = buildNewsJob(stack, network, data, api.cluster);
   buildObservability(stack, api, data, jobs);
   template = Template.fromStack(stack);
-});
+}, 60_000); // CDK synth under parallel workspace load exceeds the 10s default
 
 describe("chaintelescope stack", () => {
   test("provisions VPC, ALB, Fargate, Postgres, and alarms", () => {
     template.resourceCountIs("AWS::EC2::VPC", 1);
-    template.resourceCountIs(
-      "AWS::ElasticLoadBalancingV2::LoadBalancer",
-      1,
-    );
+    template.resourceCountIs("AWS::ElasticLoadBalancingV2::LoadBalancer", 1);
     template.resourceCountIs("AWS::ECS::Service", 1);
     template.resourceCountIs("AWS::RDS::DBInstance", 1);
     template.resourceCountIs("AWS::SNS::Topic", 1);
@@ -46,8 +43,7 @@ describe("chaintelescope stack", () => {
     // command, size, and the rule wired to it.
     const tasks = template.findResources("AWS::ECS::TaskDefinition");
     const writerId = Object.keys(tasks).find((id) => {
-      const containers =
-        tasks[id]?.Properties?.ContainerDefinitions ?? [];
+      const containers = tasks[id]?.Properties?.ContainerDefinitions ?? [];
       return containers.some(
         (container: { Name?: string }) => container.Name === "writer",
       );
@@ -56,27 +52,25 @@ describe("chaintelescope stack", () => {
     const writer = tasks[writerId ?? ""]?.Properties;
     expect(writer?.Cpu).toBe("256");
     expect(writer?.Memory).toBe("512");
-    expect(writer?.ContainerDefinitions?.[0]?.Image?.["Fn::Join"]).toBeDefined();
+    expect(
+      writer?.ContainerDefinitions?.[0]?.Image?.["Fn::Join"],
+    ).toBeDefined();
     expect(writer?.ContainerDefinitions?.[0]?.Command).toEqual([
       "python",
       "-m",
       "src.data.news.writer",
     ]);
     const env = Object.fromEntries(
-      (
-        writer?.ContainerDefinitions?.[0]?.Environment ?? []
-      ).map((entry: { Name?: string; Value?: string }) => [
-        entry.Name,
-        entry.Value,
-      ]),
+      (writer?.ContainerDefinitions?.[0]?.Environment ?? []).map(
+        (entry: { Name?: string; Value?: string }) => [entry.Name, entry.Value],
+      ),
     );
     expect(env["PGDATABASE"]).toBe("chaintelescope");
 
     const rules = template.findResources("AWS::Events::Rule");
     const ruleTargets = Object.values(rules)
       .filter(
-        (rule) =>
-          rule?.Properties?.ScheduleExpression === "cron(0 * * * ? *)",
+        (rule) => rule?.Properties?.ScheduleExpression === "cron(0 * * * ? *)",
       )
       .flatMap((rule) => rule?.Properties?.Targets ?? []);
     expect(
@@ -99,9 +93,8 @@ describe("chaintelescope stack", () => {
   });
 
   test("health check hits /healthz", () => {
-    template.hasResourceProperties(
-      "AWS::ElasticLoadBalancingV2::TargetGroup",
-      { HealthCheckPath: "/healthz" },
-    );
+    template.hasResourceProperties("AWS::ElasticLoadBalancingV2::TargetGroup", {
+      HealthCheckPath: "/healthz",
+    });
   });
 });

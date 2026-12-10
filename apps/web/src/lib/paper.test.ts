@@ -9,6 +9,7 @@ import {
   formatSignedPercent,
   formatTimestamp,
   formatUsdt,
+  isAbortError,
   operatorLabel,
   statusLabel,
 } from "./paper.ts";
@@ -68,5 +69,17 @@ describe("paper formatting", () => {
     );
     expect(formatTimestamp("garbage")).toBe("garbage");
     expect(formatTimestamp(null)).toBe("—");
+  });
+});
+
+describe("isAbortError", () => {
+  it("accepts code and name markers, rejects real errors", () => {
+    expect(isAbortError({ code: "aborted" })).toBe(true);
+    expect(isAbortError({ name: "AbortError", message: "Aborted" })).toBe(true);
+    expect(isAbortError(new DOMException("x", "AbortError"))).toBe(true);
+    expect(isAbortError({ code: "no_token", status: 401 })).toBe(false);
+    expect(isAbortError(new Error("boom"))).toBe(false);
+    expect(isAbortError(null)).toBe(false);
+    expect(isAbortError("aborted")).toBe(false);
   });
 });
