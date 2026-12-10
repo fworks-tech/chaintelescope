@@ -68,7 +68,8 @@ async function withToken<T>(
   api: PaperThunkApi,
   run: (token: string, signal: AbortSignal) => Promise<T>,
 ): Promise<T> {
-  const { token, epoch } = api.getState().auth;
+  const { token, epoch, user } = api.getState().auth;
+  const userId = user?.id ?? null;
   if (token === null) {
     throw new HttpApiError(401, "Missing authentication", "no_token");
   }
@@ -78,14 +79,17 @@ async function withToken<T>(
     if (err instanceof HttpApiError && err.status === 401) {
       const action = await api.dispatch(refreshSession());
       // The auth reducer may ignore a refresh that resolves after logout
-      // (epoch changed), but the fulfilled action still carries its bearer.
-      // Retry only with the token the current session actually accepted.
+      // (epoch changed), but the fulfilled action still carries its bearer;
+      // and another tab's sign-in can rotate the shared refresh cookie to a
+      // different account mid-retry. Retry only with the token the current
+      // session actually accepted, for the account that started the call.
       const current = api.getState().auth;
       if (
         refreshSession.fulfilled.match(action) &&
         !api.signal.aborted &&
         current.epoch === epoch &&
-        current.token === action.payload.accessToken
+        current.token === action.payload.accessToken &&
+        (current.user?.id ?? null) === userId
       ) {
         return await run(action.payload.accessToken, api.signal);
       }

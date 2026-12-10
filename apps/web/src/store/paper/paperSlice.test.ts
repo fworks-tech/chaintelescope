@@ -315,6 +315,25 @@ describe("paper store", () => {
     expect(store.getState().auth.token).toBeNull();
   });
 
+  it("does not retry a write after refresh switches to another account", async () => {
+    const { createPaperStrategy, refreshSession } = await loadMocks();
+    createPaperStrategy
+      .mockRejectedValueOnce(new HttpApiError(401, "expired", "no_token"))
+      .mockResolvedValueOnce(strategy());
+    // Another tab signed in as B, so the shared refresh cookie now
+    // resolves to B's session while this tab's write was captured for A.
+    refreshSession.mockResolvedValueOnce({
+      accessToken: "b-token",
+      expiresIn: 900,
+      user: { id: "u2", email: "b@b.co", role: "user" },
+    });
+    const store = await makeAuthedStore();
+
+    await store.dispatch(createStrategy({ name: "Trend", description: "" }));
+
+    expect(createPaperStrategy).toHaveBeenCalledOnce();
+  });
+
   it("appends ledger pages by cursor per run", async () => {
     const { getPaperOrders } = await loadMocks();
     const order = {
