@@ -94,7 +94,10 @@ describe.skipIf(!DATABASE_URL)("route status matrix", () => {
 
     ctx.server = await buildServer(undefined, {
       rateLimit: { enabled: false },
-      paper: { marketData: fakePaperMarketData() },
+      // Sem poller do live: a matrix é contrato de status e as linhas
+      // pause/resume/stop não podem depender de tick assíncrono removendo o
+      // run de `running` entre elas. O runner tem suíte dedicada.
+      paper: { marketData: fakePaperMarketData(), live: { enabled: false } },
       market: {
         providers: [
           new MockMarketProvider({
