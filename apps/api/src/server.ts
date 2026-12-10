@@ -16,6 +16,7 @@ import { healthPlugin } from "./routes/health.js";
 import { marketPlugin, type MarketRouteOptions } from "./routes/market.js";
 import { newsPlugin } from "./routes/news.js";
 import { newsletterPlugin } from "./routes/newsletter.js";
+import { paperPlugin, type PaperRouteOptions } from "./routes/paper.js";
 import { scansPlugin } from "./routes/scans.js";
 import { ScanCanceller } from "./scans/cancellation.js";
 import type { ScanDaemon } from "./scans/daemon.js";
@@ -43,6 +44,8 @@ export interface BuildServerOptions {
   readonly rateLimit?: RateLimitOptions;
   /** Injeta providers no teste para manter as rotas de market determinísticas. */
   readonly market?: MarketRouteOptions;
+  /** Injeta o market-data do paper-trading nos testes. */
+  readonly paper?: PaperRouteOptions;
 }
 
 export async function buildServer(
@@ -105,7 +108,13 @@ export async function buildServer(
     },
   });
 
-  await server.register([healthPlugin, scansPlugin, newsletterPlugin, newsPlugin]);
+  await server.register([
+    healthPlugin,
+    scansPlugin,
+    newsletterPlugin,
+    newsPlugin,
+  ]);
+  await server.register({ plugin: paperPlugin, options: options.paper ?? {} });
   await server.register({
     plugin: marketPlugin,
     options: {

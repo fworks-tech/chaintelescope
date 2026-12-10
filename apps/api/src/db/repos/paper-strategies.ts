@@ -192,4 +192,46 @@ export class PaperStrategiesRepo {
       .orderBy("v.version_no", "asc")
       .execute();
   }
+
+  /**
+   * @param {string} ownerId - Dono da estratégia.
+   * @param {string} versionId - UUID da versão.
+   * @returns {Promise<PaperStrategyVersionRow | undefined>} A versão, se for
+   *   de uma estratégia do dono.
+   */
+  versionById(ownerId: string, versionId: string) {
+    return this.db
+      .selectFrom("paper_strategy_versions as v")
+      .selectAll("v")
+      .innerJoin("paper_strategies as s", "s.id", "v.strategy_id")
+      .where("v.id", "=", versionId)
+      .where("s.owner_id", "=", ownerId)
+      .executeTakeFirst();
+  }
+
+  /**
+   * Página de versões por `version_no` crescente a partir de um cursor.
+   *
+   * @param {string} ownerId - Dono da estratégia.
+   * @param {string} strategyId - UUID da estratégia.
+   * @param {number} limit - Máximo de linhas (o chamador pede `limit + 1`).
+   * @param {number} [afterVersionNo] - Versões estritamente acima disto.
+   */
+  versionsPage(
+    ownerId: string,
+    strategyId: string,
+    limit: number,
+    afterVersionNo?: number,
+  ) {
+    let query = this.db
+      .selectFrom("paper_strategy_versions as v")
+      .selectAll("v")
+      .innerJoin("paper_strategies as s", "s.id", "v.strategy_id")
+      .where("v.strategy_id", "=", strategyId)
+      .where("s.owner_id", "=", ownerId);
+    if (afterVersionNo !== undefined) {
+      query = query.where("v.version_no", ">", afterVersionNo);
+    }
+    return query.orderBy("v.version_no", "asc").limit(limit).execute();
+  }
 }

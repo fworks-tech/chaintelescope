@@ -12,6 +12,7 @@ import { AuthRepo } from "../src/db/repos/auth.js";
 import { migrate } from "../src/db/migrate.js";
 import { ScansRepo } from "../src/db/repos/scans.js";
 import { MockMarketProvider } from "../src/market/index.js";
+import { fakePaperMarketData } from "./helpers/paper-market.js";
 import { makeDb } from "./helpers/db.js";
 
 const DATABASE_URL = process.env.DATABASE_URL;
@@ -56,6 +57,10 @@ interface Context {
   readonly deleteId: string;
   readonly refreshCookie: string;
   readonly logoutCookie: string;
+  readonly paperStrategyId: string;
+  readonly paperVersionId: string;
+  readonly paperBacktestId: string;
+  readonly paperDeleteStrategyId: string;
 }
 
 const userAuth = (ctx: Context): Record<string, string> => ({
@@ -88,6 +93,7 @@ describe.skipIf(!DATABASE_URL)("route status matrix", () => {
 
     ctx.server = await buildServer(undefined, {
       rateLimit: { enabled: false },
+      paper: { marketData: fakePaperMarketData() },
       market: {
         providers: [
           new MockMarketProvider({
@@ -167,6 +173,75 @@ describe.skipIf(!DATABASE_URL)("route status matrix", () => {
       url: "/newsletter/subscribe",
       payload: { email: "matrix-news@example.com" },
     });
+
+    // Paper-trading: estratégia + versão + backtest do usuário da matriz.
+    const paperStrategy = await ctx.server.inject({
+      method: "POST",
+      url: "/paper/strategies",
+      payload: { name: "MatrixTrend" },
+      headers: userAuth(ctx),
+    });
+    const paperStrategyId = (
+      JSON.parse(paperStrategy.payload) as { id: string }
+    ).id;
+    (ctx as { paperStrategyId: string }).paperStrategyId = paperStrategyId;
+    const paperVersion = await ctx.server.inject({
+      method: "POST",
+      url: `/paper/strategies/${paperStrategyId}/versions`,
+      payload: {
+        definition: {
+          assets: ["BTC"],
+          interval: "1h",
+          indicators: [],
+          entry: {
+            op: "and",
+            conditions: [
+              {
+                left: { kind: "price", field: "close" },
+                op: "gt",
+                right: { kind: "constant", value: 15 },
+              },
+            ],
+          },
+          exit: {
+            op: "and",
+            conditions: [
+              {
+                left: { kind: "price", field: "close" },
+                op: "lt",
+                right: { kind: "constant", value: 15 },
+              },
+            ],
+          },
+        },
+      },
+      headers: userAuth(ctx),
+    });
+    const paperVersionId = (JSON.parse(paperVersion.payload) as { id: string })
+      .id;
+    (ctx as { paperVersionId: string }).paperVersionId = paperVersionId;
+    const paperBacktest = await ctx.server.inject({
+      method: "POST",
+      url: "/paper/backtests",
+      payload: {
+        strategyVersionId: paperVersionId,
+        dateFrom: "2026-01-01T00:00:00.000Z",
+        dateTo: "2026-01-03T00:00:00.000Z",
+      },
+      headers: userAuth(ctx),
+    });
+    (ctx as { paperBacktestId: string }).paperBacktestId = (
+      JSON.parse(paperBacktest.payload) as { id: string }
+    ).id;
+    const paperDeletable = await ctx.server.inject({
+      method: "POST",
+      url: "/paper/strategies",
+      payload: { name: "MatrixDeletable" },
+      headers: userAuth(ctx),
+    });
+    (ctx as { paperDeleteStrategyId: string }).paperDeleteStrategyId = (
+      JSON.parse(paperDeletable.payload) as { id: string }
+    ).id;
 
     matrix = [
       {
@@ -512,6 +587,376 @@ describe.skipIf(!DATABASE_URL)("route status matrix", () => {
           user: () => ({
             method: "GET",
             url: "/api/snapshot",
+            headers: userAuth(ctx),
+          }),
+        },
+      },
+      {
+        method: "POST",
+        route: "/paper/strategies",
+        expected: {
+          anonymous: 401,
+          user: 201,
+          invalidPayload: 422,
+          conflict: 409,
+        },
+        request: {
+          anonymous: () => ({
+            method: "POST",
+            url: "/paper/strategies",
+            payload: { name: "MatrixAnon" },
+          }),
+          user: () => ({
+            method: "POST",
+            url: "/paper/strategies",
+            payload: { name: "MatrixCreated" },
+            headers: userAuth(ctx),
+          }),
+          invalidPayload: () => ({
+            method: "POST",
+            url: "/paper/strategies",
+            payload: { name: "" },
+            headers: userAuth(ctx),
+          }),
+          conflict: () => ({
+            method: "POST",
+            url: "/paper/strategies",
+            payload: { name: "MatrixTrend" },
+            headers: userAuth(ctx),
+          }),
+        },
+      },
+      {
+        method: "GET",
+        route: "/paper/strategies",
+        expected: { anonymous: 401, user: 200, admin: 200 },
+        request: {
+          anonymous: () => ({ method: "GET", url: "/paper/strategies" }),
+          user: () => ({
+            method: "GET",
+            url: "/paper/strategies",
+            headers: userAuth(ctx),
+          }),
+          admin: () => ({
+            method: "GET",
+            url: "/paper/strategies",
+            headers: adminAuth(ctx),
+          }),
+        },
+      },
+      {
+        method: "GET",
+        route: "/paper/strategies/{id}",
+        expected: {
+          anonymous: 401,
+          user: 200,
+          admin: 404,
+          missingResource: 404,
+        },
+        request: {
+          anonymous: () => ({
+            method: "GET",
+            url: `/paper/strategies/${ctx.paperStrategyId}`,
+          }),
+          user: () => ({
+            method: "GET",
+            url: `/paper/strategies/${ctx.paperStrategyId}`,
+            headers: userAuth(ctx),
+          }),
+          admin: () => ({
+            method: "GET",
+            url: `/paper/strategies/${ctx.paperStrategyId}`,
+            headers: adminAuth(ctx),
+          }),
+          missingResource: () => ({
+            method: "GET",
+            url: `/paper/strategies/${ctx.missingId}`,
+            headers: userAuth(ctx),
+          }),
+        },
+      },
+      {
+        method: "PATCH",
+        route: "/paper/strategies/{id}",
+        expected: {
+          anonymous: 401,
+          user: 200,
+          invalidPayload: 422,
+          missingResource: 404,
+        },
+        request: {
+          anonymous: () => ({
+            method: "PATCH",
+            url: `/paper/strategies/${ctx.paperStrategyId}`,
+            payload: { description: "x" },
+          }),
+          user: () => ({
+            method: "PATCH",
+            url: `/paper/strategies/${ctx.paperStrategyId}`,
+            payload: { description: "matrix" },
+            headers: userAuth(ctx),
+          }),
+          invalidPayload: () => ({
+            method: "PATCH",
+            url: `/paper/strategies/${ctx.paperStrategyId}`,
+            payload: {},
+            headers: userAuth(ctx),
+          }),
+          missingResource: () => ({
+            method: "PATCH",
+            url: `/paper/strategies/${ctx.missingId}`,
+            payload: { description: "x" },
+            headers: userAuth(ctx),
+          }),
+        },
+      },
+      {
+        method: "POST",
+        route: "/paper/strategies/{id}/versions",
+        expected: {
+          anonymous: 401,
+          user: 201,
+          invalidPayload: 422,
+          missingResource: 404,
+        },
+        request: {
+          anonymous: () => ({
+            method: "POST",
+            url: `/paper/strategies/${ctx.paperStrategyId}/versions`,
+            payload: { definition: {} },
+          }),
+          user: () => ({
+            method: "POST",
+            url: `/paper/strategies/${ctx.paperStrategyId}/versions`,
+            payload: {
+              definition: {
+                assets: ["BTC"],
+                interval: "1h",
+                indicators: [],
+                entry: {
+                  op: "and",
+                  conditions: [
+                    {
+                      left: { kind: "price", field: "close" },
+                      op: "gt",
+                      right: { kind: "constant", value: 15 },
+                    },
+                  ],
+                },
+                exit: {
+                  op: "and",
+                  conditions: [
+                    {
+                      left: { kind: "price", field: "close" },
+                      op: "lt",
+                      right: { kind: "constant", value: 15 },
+                    },
+                  ],
+                },
+              },
+            },
+            headers: userAuth(ctx),
+          }),
+          invalidPayload: () => ({
+            method: "POST",
+            url: `/paper/strategies/${ctx.paperStrategyId}/versions`,
+            payload: { definition: {} },
+            headers: userAuth(ctx),
+          }),
+          missingResource: () => ({
+            method: "POST",
+            url: `/paper/strategies/${ctx.missingId}/versions`,
+            payload: { definition: {} },
+            headers: userAuth(ctx),
+          }),
+        },
+      },
+      {
+        method: "GET",
+        route: "/paper/strategies/{id}/versions",
+        expected: { anonymous: 401, user: 200, missingResource: 404 },
+        request: {
+          anonymous: () => ({
+            method: "GET",
+            url: `/paper/strategies/${ctx.paperStrategyId}/versions`,
+          }),
+          user: () => ({
+            method: "GET",
+            url: `/paper/strategies/${ctx.paperStrategyId}/versions`,
+            headers: userAuth(ctx),
+          }),
+          missingResource: () => ({
+            method: "GET",
+            url: `/paper/strategies/${ctx.missingId}/versions`,
+            headers: userAuth(ctx),
+          }),
+        },
+      },
+      {
+        method: "POST",
+        route: "/paper/backtests",
+        expected: {
+          anonymous: 401,
+          user: 201,
+          invalidPayload: 422,
+          missingResource: 404,
+        },
+        request: {
+          anonymous: () => ({
+            method: "POST",
+            url: "/paper/backtests",
+            payload: {
+              strategyVersionId: ctx.paperVersionId,
+              dateFrom: "2026-01-01T00:00:00.000Z",
+              dateTo: "2026-01-02T00:00:00.000Z",
+            },
+          }),
+          user: () => ({
+            method: "POST",
+            url: "/paper/backtests",
+            payload: {
+              strategyVersionId: ctx.paperVersionId,
+              dateFrom: "2026-01-01T00:00:00.000Z",
+              dateTo: "2026-01-02T00:00:00.000Z",
+            },
+            headers: userAuth(ctx),
+          }),
+          invalidPayload: () => ({
+            method: "POST",
+            url: "/paper/backtests",
+            payload: { strategyVersionId: "nope" },
+            headers: userAuth(ctx),
+          }),
+          missingResource: () => ({
+            method: "POST",
+            url: "/paper/backtests",
+            payload: {
+              strategyVersionId: ctx.missingId,
+              dateFrom: "2026-01-01T00:00:00.000Z",
+              dateTo: "2026-01-02T00:00:00.000Z",
+            },
+            headers: userAuth(ctx),
+          }),
+        },
+      },
+      {
+        method: "GET",
+        route: "/paper/backtests",
+        expected: { anonymous: 401, user: 200, admin: 200 },
+        request: {
+          anonymous: () => ({ method: "GET", url: "/paper/backtests" }),
+          user: () => ({
+            method: "GET",
+            url: "/paper/backtests",
+            headers: userAuth(ctx),
+          }),
+          admin: () => ({
+            method: "GET",
+            url: "/paper/backtests",
+            headers: adminAuth(ctx),
+          }),
+        },
+      },
+      {
+        method: "GET",
+        route: "/paper/backtests/{id}",
+        expected: { anonymous: 401, user: 200, missingResource: 404 },
+        request: {
+          anonymous: () => ({
+            method: "GET",
+            url: `/paper/backtests/${ctx.paperBacktestId}`,
+          }),
+          user: () => ({
+            method: "GET",
+            url: `/paper/backtests/${ctx.paperBacktestId}`,
+            headers: userAuth(ctx),
+          }),
+          missingResource: () => ({
+            method: "GET",
+            url: `/paper/backtests/${ctx.missingId}`,
+            headers: userAuth(ctx),
+          }),
+        },
+      },
+      {
+        method: "GET",
+        route: "/paper/backtests/{id}/orders",
+        expected: {
+          anonymous: 401,
+          user: 200,
+          invalidPayload: 400,
+          missingResource: 404,
+        },
+        request: {
+          anonymous: () => ({
+            method: "GET",
+            url: `/paper/backtests/${ctx.paperBacktestId}/orders`,
+          }),
+          user: () => ({
+            method: "GET",
+            url: `/paper/backtests/${ctx.paperBacktestId}/orders`,
+            headers: userAuth(ctx),
+          }),
+          invalidPayload: () => ({
+            method: "GET",
+            url: `/paper/backtests/${ctx.paperBacktestId}/orders?cursor=garbage`,
+            headers: userAuth(ctx),
+          }),
+          missingResource: () => ({
+            method: "GET",
+            url: `/paper/backtests/${ctx.missingId}/orders`,
+            headers: userAuth(ctx),
+          }),
+        },
+      },
+      {
+        method: "GET",
+        route: "/paper/backtests/{id}/fills",
+        expected: {
+          anonymous: 401,
+          user: 200,
+          invalidPayload: 400,
+          missingResource: 404,
+        },
+        request: {
+          anonymous: () => ({
+            method: "GET",
+            url: `/paper/backtests/${ctx.paperBacktestId}/fills`,
+          }),
+          user: () => ({
+            method: "GET",
+            url: `/paper/backtests/${ctx.paperBacktestId}/fills`,
+            headers: userAuth(ctx),
+          }),
+          invalidPayload: () => ({
+            method: "GET",
+            url: `/paper/backtests/${ctx.paperBacktestId}/fills?cursor=garbage`,
+            headers: userAuth(ctx),
+          }),
+          missingResource: () => ({
+            method: "GET",
+            url: `/paper/backtests/${ctx.missingId}/fills`,
+            headers: userAuth(ctx),
+          }),
+        },
+      },
+      {
+        method: "DELETE",
+        route: "/paper/strategies/{id}",
+        expected: { anonymous: 401, user: 204, missingResource: 404 },
+        request: {
+          anonymous: () => ({
+            method: "DELETE",
+            url: `/paper/strategies/${ctx.paperDeleteStrategyId}`,
+          }),
+          user: () => ({
+            method: "DELETE",
+            url: `/paper/strategies/${ctx.paperDeleteStrategyId}`,
+            headers: userAuth(ctx),
+          }),
+          missingResource: () => ({
+            method: "DELETE",
+            url: `/paper/strategies/${ctx.missingId}`,
             headers: userAuth(ctx),
           }),
         },

@@ -393,4 +393,82 @@ export class PaperLedgerRepo {
       .where("r.owner_id", "=", ownerId)
       .executeTakeFirst();
   }
+
+  /**
+   * Página keyset de ordens por `(decided_candle, id)` crescente. A chave usa
+   * o candle decidido (precisão de ms exata no cursor) em vez de `created_at`:
+   * o `timestamptz` guarda microssegundos que o `Date` do cursor perde, e a
+   * última linha voltaria repetida na página seguinte.
+   *
+   * @param {string} ownerId - Dono do run.
+   * @param {string} runId - UUID do run.
+   * @param {number} limit - Máximo de linhas (o chamador pede `limit + 1`).
+   * @param {{ createdAt: string; id: string }} [cursor] - Cursor opaco decodificado.
+   */
+  ordersPage(
+    ownerId: string,
+    runId: string,
+    limit: number,
+    cursor?: { createdAt: string; id: string },
+  ) {
+    let query = this.db
+      .selectFrom("paper_orders as o")
+      .selectAll("o")
+      .innerJoin("paper_runs as r", "r.id", "o.run_id")
+      .where("o.run_id", "=", runId)
+      .where("r.owner_id", "=", ownerId);
+    if (cursor !== undefined) {
+      const at = new Date(cursor.createdAt);
+      query = query.where((eb) =>
+        eb.or([
+          eb("o.decided_candle", ">", at),
+          eb.and([eb("o.decided_candle", "=", at), eb("o.id", ">", cursor.id)]),
+        ]),
+      );
+    }
+    return query
+      .orderBy("o.decided_candle", "asc")
+      .orderBy("o.id", "asc")
+      .limit(limit)
+      .execute();
+  }
+
+  /**
+   * Página keyset de fills por `(candle_ts, id)` crescente, com o lado da
+   * ordem. Mesma paginação de `ordersPage`.
+   *
+   * @param {string} ownerId - Dono do run.
+   * @param {string} runId - UUID do run.
+   * @param {number} limit - Máximo de linhas (o chamador pede `limit + 1`).
+   * @param {{ createdAt: string; id: string }} [cursor] - Cursor opaco decodificado.
+   */
+  fillsPage(
+    ownerId: string,
+    runId: string,
+    limit: number,
+    cursor?: { createdAt: string; id: string },
+  ) {
+    let query = this.db
+      .selectFrom("paper_fills as f")
+      .selectAll("f")
+      .select(sql<PaperOrderSide>`o.side`.as("side"))
+      .innerJoin("paper_orders as o", "o.id", "f.order_id")
+      .innerJoin("paper_runs as r", "r.id", "o.run_id")
+      .where("o.run_id", "=", runId)
+      .where("r.owner_id", "=", ownerId);
+    if (cursor !== undefined) {
+      const at = new Date(cursor.createdAt);
+      query = query.where((eb) =>
+        eb.or([
+          eb("f.candle_ts", ">", at),
+          eb.and([eb("f.candle_ts", "=", at), eb("f.id", ">", cursor.id)]),
+        ]),
+      );
+    }
+    return query
+      .orderBy("f.candle_ts", "asc")
+      .orderBy("f.id", "asc")
+      .limit(limit)
+      .execute();
+  }
 }

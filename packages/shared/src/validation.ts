@@ -95,3 +95,113 @@ export const ListNewsQuerySchema = Joi.object<ListNewsQuery, true>({
   watchlist: Joi.string().trim().max(200).allow("").default("BTC"),
   limit: Joi.number().integer().min(1).max(100).default(10),
 }).meta({ className: "ListNewsQuery" });
+
+export interface CreatePaperStrategyPayload {
+  name: string;
+  description?: string;
+}
+
+export const CreatePaperStrategyPayloadSchema = Joi.object<
+  CreatePaperStrategyPayload,
+  true
+>({
+  name: Joi.string().trim().min(1).max(200).required(),
+  description: Joi.string().trim().max(2000).allow("").optional(),
+}).meta({ className: "CreatePaperStrategyPayload" });
+
+export interface UpdatePaperStrategyPayload {
+  name?: string;
+  description?: string;
+  enabled?: boolean;
+}
+
+export const UpdatePaperStrategyPayloadSchema = Joi.object<
+  UpdatePaperStrategyPayload,
+  true
+>({
+  name: Joi.string().trim().min(1).max(200).optional(),
+  description: Joi.string().trim().max(2000).allow("").optional(),
+  enabled: Joi.boolean().optional(),
+})
+  .min(1)
+  .meta({ className: "UpdatePaperStrategyPayload" });
+
+export interface CreatePaperStrategyVersionPayload {
+  /** Validada semanticamente na rota (#223); aqui só a forma externa. */
+  definition: Record<string, unknown>;
+}
+
+export const CreatePaperStrategyVersionPayloadSchema = Joi.object<
+  CreatePaperStrategyVersionPayload,
+  true
+>({
+  definition: Joi.object().required(),
+}).meta({ className: "CreatePaperStrategyVersionPayload" });
+
+export interface CreatePaperBacktestPayload {
+  strategyVersionId: string;
+  dateFrom: string;
+  dateTo: string;
+  startingBalance: number;
+  feeBps: number;
+  slippageBps: number;
+  idempotencyKey?: string;
+}
+
+export const CreatePaperBacktestPayloadSchema = Joi.object<
+  CreatePaperBacktestPayload,
+  true
+>({
+  strategyVersionId: Joi.string().uuid().required(),
+  dateFrom: Joi.string().trim().isoDate().required(),
+  dateTo: Joi.string().trim().isoDate().required(),
+  startingBalance: Joi.number().positive().default(10_000),
+  feeBps: Joi.number().min(0).max(9_999).default(40),
+  slippageBps: Joi.number().min(0).max(9_999).default(10),
+  idempotencyKey: Joi.string().trim().min(1).max(128).optional(),
+}).meta({ className: "CreatePaperBacktestPayload" });
+
+export type PaperRunStatusFilter =
+  | "pending"
+  | "running"
+  | "paused"
+  | "completed"
+  | "stopped"
+  | "failed"
+  | "cancelled";
+
+export interface ListPaperBacktestsQuery {
+  status?: PaperRunStatusFilter;
+  limit: number;
+}
+
+export const ListPaperBacktestsQuerySchema = Joi.object<
+  ListPaperBacktestsQuery,
+  true
+>({
+  status: Joi.string()
+    .valid(
+      "pending",
+      "running",
+      "paused",
+      "completed",
+      "stopped",
+      "failed",
+      "cancelled",
+    )
+    .optional(),
+  limit: Joi.number().integer().min(1).max(100).default(50),
+}).meta({ className: "ListPaperBacktestsQuery" });
+
+export interface ListPaperLedgerQuery {
+  cursor?: string;
+  limit: number;
+}
+
+export const ListPaperLedgerQuerySchema = Joi.object<
+  ListPaperLedgerQuery,
+  true
+>({
+  cursor: Joi.string().optional(),
+  limit: Joi.number().integer().min(1).max(100).default(50),
+}).meta({ className: "ListPaperLedgerQuery" });
