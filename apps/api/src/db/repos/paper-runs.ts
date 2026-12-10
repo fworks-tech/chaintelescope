@@ -118,13 +118,19 @@ export class PaperRunsRepo {
 
   /**
    * Reconciliação de boot: backtest roda síncrono na requisição, então
-   * `pending`/`running` no boot é órfão de processo morto — ninguém retoma.
-   * (Um segundo processo repetiria o gesto, como o daemon de scans.)
+   * `pending`/`running` velho demais é órfão de processo morto — ninguém
+   * retoma. O corte por idade é o lease: deploy rolante sobe o processo
+   * novo com o antigo ainda executando, e um run vivo nunca passa do
+   * timeout de mercado (30s), bem abaixo dos 10min usados pela rota.
    *
    * @param {string} reason - `failure_reason` gravado.
+   * @param {number} olderThanMs - Só falha quem passou disto desde a criação.
    * @returns {Promise<number>} Quantas linhas foram encerradas.
    */
-  async failOrphanedBacktests(reason: string): Promise<number> {
+  async failOrphanedBacktests(
+    reason: string,
+    olderThanMs: number,
+  ): Promise<number> {
     const result = await this.db
       .updateTable("paper_runs")
       .set({
@@ -134,6 +140,7 @@ export class PaperRunsRepo {
       })
       .where("kind", "=", "backtest")
       .where("status", "in", ["pending", "running"])
+      .where("created_at", "<", new Date(Date.now() - olderThanMs))
       .executeTakeFirst();
     return Number(result.numUpdatedRows);
   }

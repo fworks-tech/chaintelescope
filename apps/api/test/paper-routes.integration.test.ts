@@ -254,7 +254,8 @@ describe.skipIf(!DATABASE_URL)("paper routes", () => {
       method: "POST",
       url: `/paper/strategies/${strategy.id}/versions`,
       payload: {
-        definition: { ...DEFINITION, padding: "x".repeat(70_000) },
+        // 30k code units, ~90KB em UTF-8: o teto é em bytes, não em chars.
+        definition: { ...DEFINITION, padding: "界".repeat(30_000) },
       },
       headers: asAlice(),
     });
@@ -544,6 +545,17 @@ describe.skipIf(!DATABASE_URL)("paper routes", () => {
       universe: {},
     });
     await runs.transition(aliceId, orphan.id, "pending", "running");
+    // Lease de 10min: recém-criado não é órfão (deploy rolante); volta a data.
+    const fresh = await server.inject({
+      method: "GET",
+      url: `/paper/backtests/${orphan.id}`,
+      headers: asAlice(),
+    });
+    expect(JSON.parse(fresh.payload).status).toBe("running");
+    await handle.pool.query(
+      "UPDATE paper_runs SET created_at = now() - interval '11 minutes' WHERE id = $1",
+      [orphan.id],
+    );
 
     const rebooted = await buildServer(undefined, {
       rateLimit: { enabled: false },

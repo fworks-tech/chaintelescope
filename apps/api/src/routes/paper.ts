@@ -222,14 +222,16 @@ export const paperPlugin: Plugin<PaperRouteOptions> = {
     const market =
       options.marketData ?? new KrakenPaperMarketData(fetch, () => new Date());
 
-    // Backtest é síncrono na requisição: `pending`/`running` sobreviventes
-    // ao boot são órfãos de um processo morto. Falha de banco aqui não pode
-    // derrubar o boot (testes sobem sem Postgres) — só loga.
+    // Backtest é síncrono na requisição: `pending`/`running` velho demais
+    // no boot é órfão de um processo morto. O corte de 10min é o lease —
+    // deploy rolante mantém o processo antigo vivo executando, e um run
+    // real termina bem antes (timeout de mercado de 30s). Falha de banco
+    // aqui não pode derrubar o boot (testes sobem sem Postgres) — só loga.
     server.ext("onPreStart", async () => {
       try {
         const reconciled = await new PaperRunsRepo(
           server.db,
-        ).failOrphanedBacktests("startup_reconciliation");
+        ).failOrphanedBacktests("startup_reconciliation", 10 * 60_000);
         if (reconciled > 0) {
           server.log(
             ["paper", "startup"],
@@ -375,7 +377,10 @@ export const paperPlugin: Plugin<PaperRouteOptions> = {
           throw new NotFoundError("strategy_not_found", "Strategy not found");
         }
         const payload = request.payload as CreatePaperStrategyVersionPayload;
-        if (JSON.stringify(payload.definition).length > MAX_DEFINITION_BYTES) {
+        if (
+          Buffer.byteLength(JSON.stringify(payload.definition), "utf8") >
+          MAX_DEFINITION_BYTES
+        ) {
           throw new ValidationError("Strategy definition too large", [
             { path: "definition", type: "definition_too_large" },
           ]);
@@ -555,7 +560,25 @@ export const paperPlugin: Plugin<PaperRouteOptions> = {
           universe,
           idempotencyKey: idempotencyKey ?? randomUUID(),
         });
-        await runs.transition(owner, run.id, "pending", "running");
+        // Claim atômico: dois submits com a mesma chave podem passar pelo
+        // lookup acima, mas só um vence `pending -> running`. O perdedor
+        // devolve o run existente sem executar nem poder falhá-lo.
+        const claimed = await runs.transition(
+          owner,
+          run.id,
+          "pending",
+          "running",
+        );
+        if (claimed === undefined) {
+          const existing = await runs.byId(owner, run.id);
+          if (existing === undefined) {
+            throw new NotFoundError("backtest_not_found", "Backtest not found");
+          }
+          return h
+            .response(await backtestDto(ledger, owner, existing))
+            .code(200)
+            .location(`/paper/backtests/${existing.id}`);
+        }
 
         let seriesList;
         try {
