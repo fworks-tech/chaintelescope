@@ -83,13 +83,19 @@ function validateAssets(value: unknown, errors: Errors): void {
     );
   }
   const seen = new Set<string>();
-  value.forEach((asset, i) => {
+  // Só os primeiros `maxAssets + 1` entram: além do teto a definição já é
+  // inválida, e iterar um array gigante só multiplicaria erros (DoS).
+  value.slice(0, PAPER_STRATEGY_LIMITS.maxAssets + 1).forEach((asset, i) => {
     if (typeof asset !== "string" || asset.trim() === "") {
       error(errors, `assets[${i}]`, "invalid_assets", "asset must be a string");
-    } else if (seen.has(asset)) {
-      error(errors, `assets[${i}]`, "duplicate_asset", "duplicate asset");
     } else {
-      seen.add(asset);
+      // Forma canônica do produtor: "btc", " BTC " e "BTC" são o mesmo ativo.
+      const canonical = asset.trim().toUpperCase();
+      if (seen.has(canonical)) {
+        error(errors, `assets[${i}]`, "duplicate_asset", "duplicate asset");
+      } else {
+        seen.add(canonical);
+      }
     }
   });
 }
@@ -130,7 +136,8 @@ function validateIndicators(value: unknown, errors: Errors): IndicatorTypes {
       `at most ${PAPER_STRATEGY_LIMITS.maxIndicators} indicators`,
     );
   }
-  value.forEach((item, i) => {
+  // Mesmo teto de iteração dos ativos: acima do limite, inválido e pronto.
+  value.slice(0, PAPER_STRATEGY_LIMITS.maxIndicators + 1).forEach((item, i) => {
     const path = `indicators[${i}]`;
     if (!isRecord(item)) {
       error(errors, path, "invalid_indicators", "indicator must be an object");
@@ -174,7 +181,9 @@ function validateIndicators(value: unknown, errors: Errors): IndicatorTypes {
     }
     const spec = PAPER_INDICATOR_SPECS[indicatorType];
     const allowed = new Set<string>(spec.params.map((p) => p.name));
-    for (const key of Object.keys(params)) {
+    // No máximo um desconhecido por lista: basta `allowed.size + 1` chaves
+    // para flagrar o primeiro fora do spec, sem abrir um array gigante.
+    for (const key of Object.keys(params).slice(0, allowed.size + 1)) {
       if (!allowed.has(key)) {
         error(
           errors,
@@ -293,7 +302,12 @@ interface GroupState {
   /** Condições contadas em entry + exit. */
   count: number;
   limitReported: boolean;
+  /** Nós visitados (incl. malformados): teto de trabalho da validação. */
+  visited: number;
 }
+
+/** Acima disto a validação para: definição válida tem ≤ ~64 nós. */
+const MAX_VISITED_NODES = 128;
 
 function validateGroup(
   value: unknown,
@@ -331,6 +345,21 @@ function validateGroup(
   }
   conditions.forEach((node, i) => {
     const nodePath = `${path}.conditions[${i}]`;
+    // Entrada malformada também consome trabalho: o teto conta todo nó,
+    // não só condição bem-formada, e para a travessia ao estourar.
+    state.visited += 1;
+    if (state.visited > MAX_VISITED_NODES) {
+      if (!state.limitReported) {
+        state.limitReported = true;
+        error(
+          errors,
+          nodePath,
+          "too_many_conditions",
+          `at most ${PAPER_STRATEGY_LIMITS.maxConditions} conditions`,
+        );
+      }
+      return;
+    }
     if (!isRecord(node)) {
       error(errors, nodePath, "invalid_rule_group", "rule must be an object");
       return;
@@ -389,7 +418,7 @@ export function validatePaperStrategyDefinition(
   validateAssets(input.assets, errors);
   validateInterval(input.interval, errors);
   const types = validateIndicators(input.indicators, errors);
-  const state: GroupState = { count: 0, limitReported: false };
+  const state: GroupState = { count: 0, limitReported: false, visited: 0 };
   validateGroup(input.entry, "entry", 1, types, state, errors);
   validateGroup(input.exit, "exit", 1, types, state, errors);
   return errors;

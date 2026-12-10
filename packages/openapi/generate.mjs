@@ -101,18 +101,15 @@ const RESPONSES = {
     401: "Missing or invalid token",
     409: "Duplicate strategy name",
     422: "Payload validation failed",
-    429: "Rate limited",
   },
   "GET /paper/strategies": {
     200: "Own strategies",
     401: "Missing or invalid token",
-    429: "Rate limited",
   },
   "GET /paper/strategies/{id}": {
     200: "Strategy",
     401: "Missing or invalid token",
     404: "Strategy not found",
-    429: "Rate limited",
   },
   "PATCH /paper/strategies/{id}": {
     200: "Updated strategy",
@@ -120,13 +117,11 @@ const RESPONSES = {
     404: "Strategy not found",
     409: "Duplicate strategy name",
     422: "Payload validation failed",
-    429: "Rate limited",
   },
   "DELETE /paper/strategies/{id}": {
     204: "Strategy deleted",
     401: "Missing or invalid token",
     404: "Strategy not found",
-    429: "Rate limited",
   },
   "POST /paper/strategies/{id}/versions": {
     201: "Version created",
@@ -134,13 +129,11 @@ const RESPONSES = {
     401: "Missing or invalid token",
     404: "Strategy not found",
     422: "Definition validation failed",
-    429: "Rate limited",
   },
   "GET /paper/strategies/{id}/versions": {
     200: "Strategy versions",
     401: "Missing or invalid token",
     404: "Strategy not found",
-    429: "Rate limited",
   },
   "POST /paper/backtests": {
     201: "Backtest completed",
@@ -167,6 +160,7 @@ const RESPONSES = {
     200: "Page of orders",
     400: "Invalid cursor",
     401: "Missing or invalid token",
+    422: "Payload validation failed",
     404: "Backtest not found",
     429: "Rate limited",
   },
@@ -174,6 +168,7 @@ const RESPONSES = {
     200: "Page of fills",
     400: "Invalid cursor",
     401: "Missing or invalid token",
+    422: "Payload validation failed",
     404: "Backtest not found",
     429: "Rate limited",
   },

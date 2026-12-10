@@ -37,6 +37,7 @@ import type { Plugin, Request, Server } from "@hapi/hapi";
 import { PaperLedgerRepo } from "../db/repos/paper-ledger.js";
 import { PaperRunsRepo } from "../db/repos/paper-runs.js";
 import { PaperStrategiesRepo } from "../db/repos/paper-strategies.js";
+import { withTx } from "../db/tx.js";
 import type {
   PaperFillRow,
   PaperOrderRow,
@@ -454,8 +455,12 @@ export const paperPlugin: Plugin<PaperRouteOptions> = {
         const available = new Set(
           universe.assets.map((asset) => asset.symbol.toUpperCase()),
         );
-        const unsupported = definition.assets.filter(
-          (asset) => !available.has(asset.trim().toUpperCase()),
+        // Uma forma para as duas pontas: o produtor não faz trim.
+        const canonicalAssets = definition.assets.map((asset) =>
+          asset.trim().toUpperCase(),
+        );
+        const unsupported = canonicalAssets.filter(
+          (asset) => !available.has(asset),
         );
         if (unsupported.length > 0) {
           throw new ValidationError("Unsupported asset", [
@@ -480,7 +485,7 @@ export const paperPlugin: Plugin<PaperRouteOptions> = {
         let seriesList;
         try {
           seriesList = await Promise.all(
-            definition.assets.map((asset) =>
+            canonicalAssets.map((asset) =>
               market.fetchCandles(
                 universe,
                 asset,
@@ -502,69 +507,97 @@ export const paperPlugin: Plugin<PaperRouteOptions> = {
           );
         }
 
+        // Ledger + conclusão numa transação só: rollback não deixa ordem
+        // órfã nem run `running` com ledger pela metade.
+        let done: PaperRunRow;
         try {
-          const result = runPaperBacktest({
-            definition,
-            series: seriesList,
-            config: {
-              startingBalance: payload.startingBalance,
-              feeBps: payload.feeBps,
-              slippageBps: payload.slippageBps,
-            },
-          });
-          await ledger.initPortfolio(owner, run.id, payload.startingBalance);
-          const fillByOrder = new Map(
-            result.fills.map((fill) => [fill.orderId, fill]),
-          );
-          for (const order of result.orders) {
-            const fill = fillByOrder.get(order.id)!;
-            const { order: placed } = await ledger.placeOrder(owner, run.id, {
-              side: order.side,
-              type: order.type,
-              asset: order.asset,
-              quantity: fill.quantity,
-              idempotencyKey: `engine:${order.id}`,
-              decidedCandle: order.decidedCandle,
+          done = await withTx(request.server.db, async (tx) => {
+            const txLedger = new PaperLedgerRepo(tx);
+            const txRuns = new PaperRunsRepo(tx);
+            const result = runPaperBacktest({
+              definition,
+              series: seriesList,
+              config: {
+                startingBalance: payload.startingBalance,
+                feeBps: payload.feeBps,
+                slippageBps: payload.slippageBps,
+              },
             });
-            await ledger.recordFill(owner, placed.id, {
-              asset: fill.asset,
-              quantity: fill.quantity,
-              price: fill.price,
-              fee: fill.fee,
-              candleTs: fill.candleTs,
+            await txLedger.initPortfolio(
+              owner,
+              run.id,
+              payload.startingBalance,
+            );
+            const fillByOrder = new Map(
+              result.fills.map((fill) => [fill.orderId, fill]),
+            );
+            for (const order of result.orders) {
+              const fill = fillByOrder.get(order.id)!;
+              const { order: placed } = await txLedger.placeOrder(
+                owner,
+                run.id,
+                {
+                  side: order.side,
+                  type: order.type,
+                  asset: order.asset,
+                  quantity: fill.quantity,
+                  idempotencyKey: `engine:${order.id}`,
+                  decidedCandle: order.decidedCandle,
+                },
+              );
+              await txLedger.recordFill(owner, placed.id, {
+                asset: fill.asset,
+                quantity: fill.quantity,
+                price: fill.price,
+                fee: fill.fee,
+                candleTs: fill.candleTs,
+              });
+              await txLedger.setOrderStatus(
+                owner,
+                placed.id,
+                "pending",
+                "filled",
+              );
+            }
+            await txLedger.setCash(owner, run.id, result.cash);
+            for (const [asset, quantity] of Object.entries(result.holdings)) {
+              await txLedger.setHolding(owner, run.id, asset, quantity);
+            }
+            await txLedger.saveMetrics(owner, run.id, {
+              equityCurve: result.equityCurve,
+              netReturn: result.metrics.netReturn,
+              maxDrawdown: result.metrics.maxDrawdown,
+              winRate: result.metrics.winRate,
+              tradeCount: result.metrics.tradeCount,
+              feesTotal: result.metrics.feesTotal,
             });
-            await ledger.setOrderStatus(owner, placed.id, "pending", "filled");
-          }
-          await ledger.setCash(owner, run.id, result.cash);
-          for (const [asset, quantity] of Object.entries(result.holdings)) {
-            await ledger.setHolding(owner, run.id, asset, quantity);
-          }
-          await ledger.saveMetrics(owner, run.id, {
-            equityCurve: result.equityCurve,
-            netReturn: result.metrics.netReturn,
-            maxDrawdown: result.metrics.maxDrawdown,
-            winRate: result.metrics.winRate,
-            tradeCount: result.metrics.tradeCount,
-            feesTotal: result.metrics.feesTotal,
-          });
-          await ledger.saveCheckpoint(owner, run.id, 0, {
-            gaps: result.gaps,
-            staleAssets: result.staleAssets,
+            await txLedger.saveCheckpoint(owner, run.id, 0, {
+              gaps: result.gaps,
+              staleAssets: result.staleAssets,
+            });
+            const completed = await txRuns.transition(
+              owner,
+              run.id,
+              "running",
+              "completed",
+            );
+            if (completed === undefined) {
+              throw new Error("paper run disappeared during backtest");
+            }
+            return completed;
           });
         } catch (error) {
-          await runs.transition(owner, run.id, "running", "failed", {
-            failureReason: "backtest_failed",
-          });
+          try {
+            await runs.transition(owner, run.id, "running", "failed", {
+              failureReason: "backtest_failed",
+            });
+          } catch {
+            // Best effort: o erro original é o que volta ao cliente.
+          }
           throw error;
         }
 
-        const done = await runs.transition(
-          owner,
-          run.id,
-          "running",
-          "completed",
-        );
-        const body = await backtestDto(ledger, owner, done ?? run);
+        const body = await backtestDto(ledger, owner, done);
         return h
           .response(body)
           .code(201)

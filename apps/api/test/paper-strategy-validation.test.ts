@@ -79,6 +79,14 @@ describe("validatePaperStrategyDefinition", () => {
         }),
       ),
     ).toContain("duplicate_asset");
+    // Mesma forma canônica do produtor: caixa/espaços não distinguem ativo.
+    expect(
+      codes(
+        broken((d) => {
+          d.assets = ["BTC", " btc "];
+        }),
+      ),
+    ).toContain("duplicate_asset");
     expect(
       codes(
         broken((d) => {
@@ -86,6 +94,19 @@ describe("validatePaperStrategyDefinition", () => {
         }),
       ),
     ).toContain("too_many_assets");
+  });
+
+  it("bounds validation work for hostile rule groups", () => {
+    const errors = validatePaperStrategyDefinition(
+      broken((d) => {
+        d.entry = {
+          op: "and",
+          conditions: Array.from({ length: 100_000 }, () => "junk"),
+        };
+      }),
+    );
+    expect(errors.length).toBeLessThan(256);
+    expect(errors.map((e) => e.code)).toContain("too_many_conditions");
   });
 
   it("rejects an unsupported interval", () => {

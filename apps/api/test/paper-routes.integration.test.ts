@@ -236,6 +236,19 @@ describe.skipIf(!DATABASE_URL)("paper routes", () => {
     expect(v1.versionNo).toBe(1);
     expect(v2.versionNo).toBe(2);
 
+    const canonicalDuplicate = await server.inject({
+      method: "POST",
+      url: `/paper/strategies/${strategy.id}/versions`,
+      payload: { definition: { ...DEFINITION, assets: ["BTC", "btc"] } },
+      headers: asAlice(),
+    });
+    expect(canonicalDuplicate.statusCode).toBe(422);
+    expect(
+      (JSON.parse(canonicalDuplicate.payload) as ErrorBody).details?.some(
+        (d) => d.type === "duplicate_asset",
+      ),
+    ).toBe(true);
+
     const list = await server.inject({
       method: "GET",
       url: `/paper/strategies/${strategy.id}/versions`,
