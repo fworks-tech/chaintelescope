@@ -543,6 +543,23 @@ describe.skipIf(!DATABASE_URL)("paper routes", () => {
     expect(aliceId).toBeTruthy();
   });
 
+  test("accepts an uppercase strategy version uuid", async () => {
+    const strategy = await createStrategy("Upper");
+    const version = await createVersion(strategy.id);
+    const submitted = await server.inject({
+      method: "POST",
+      url: "/paper/backtests",
+      payload: {
+        strategyVersionId: version.id.toUpperCase(),
+        dateFrom: "2026-01-01T00:00:00.000Z",
+        dateTo: "2026-01-02T00:00:00.000Z",
+      },
+      headers: asAlice(),
+    });
+    expect(submitted.statusCode).toBe(201);
+    expect(JSON.parse(submitted.payload).status).toBe("completed");
+  });
+
   test("boot reconciliation fails orphaned backtests", async () => {
     const strategy = await createStrategy("Orphan");
     const version = await createVersion(strategy.id);
@@ -567,7 +584,7 @@ describe.skipIf(!DATABASE_URL)("paper routes", () => {
     });
     expect(JSON.parse(fresh.payload).status).toBe("running");
     await handle.pool.query(
-      "UPDATE paper_runs SET created_at = now() - interval '11 minutes' WHERE id = $1",
+      "UPDATE paper_runs SET created_at = now() - interval '11 minutes', started_at = now() - interval '11 minutes' WHERE id = $1",
       [orphan.id],
     );
 

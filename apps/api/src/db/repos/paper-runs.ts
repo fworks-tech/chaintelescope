@@ -6,6 +6,7 @@
  */
 
 import type { Kysely, Updateable } from "kysely";
+import { sql } from "kysely";
 import { assertPaperRunTransition } from "../../paper-trading/state-machine.js";
 import type {
   DB,
@@ -117,20 +118,40 @@ export class PaperRunsRepo {
   }
 
   /**
+   * Renova o lease de execução (`started_at` como heartbeat): quem executa
+   * chama periodicamente; processo morto para de chamar.
+   *
+   * @param {string} ownerId - Dono do run.
+   * @param {string} id - UUID do run.
+   */
+  touchHeartbeat(ownerId: string, id: string): Promise<void> {
+    return this.db
+      .updateTable("paper_runs")
+      .set({ started_at: new Date() })
+      .where("id", "=", id)
+      .where("owner_id", "=", ownerId)
+      .where("status", "=", "running")
+      .execute()
+      .then(() => undefined);
+  }
+
+  /**
    * Reconciliação de boot: backtest roda síncrono na requisição, então
    * `pending`/`running` velho demais é órfão de processo morto — ninguém
-   * retoma. O corte por idade é o lease: deploy rolante sobe o processo
-   * novo com o antigo ainda executando, e um run vivo nunca passa do
-   * timeout de mercado (30s), bem abaixo dos 10min usados pela rota.
+   * retoma. O corte é sobre o lease (`started_at` renovado por heartbeat
+   * de quem executa; `created_at` enquanto `pending`): deploy rolante com
+   * o processo antigo vivo não perde o run, porque o heartbeat o mantém
+   * quente mesmo se a persistência travar num lock.
    *
    * @param {string} reason - `failure_reason` gravado.
-   * @param {number} olderThanMs - Só falha quem passou disto desde a criação.
+   * @param {number} olderThanMs - Só falha quem passou disto sem heartbeat.
    * @returns {Promise<number>} Quantas linhas foram encerradas.
    */
   async failOrphanedBacktests(
     reason: string,
     olderThanMs: number,
   ): Promise<number> {
+    const cutoff = new Date(Date.now() - olderThanMs);
     const result = await this.db
       .updateTable("paper_runs")
       .set({
@@ -140,7 +161,7 @@ export class PaperRunsRepo {
       })
       .where("kind", "=", "backtest")
       .where("status", "in", ["pending", "running"])
-      .where("created_at", "<", new Date(Date.now() - olderThanMs))
+      .where(sql<boolean>`coalesce(started_at, created_at) < ${cutoff}`)
       .executeTakeFirst();
     return Number(result.numUpdatedRows);
   }

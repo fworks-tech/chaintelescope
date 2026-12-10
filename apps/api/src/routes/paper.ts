@@ -573,7 +573,7 @@ export const paperPlugin: Plugin<PaperRouteOptions> = {
         // primeiro submit. Executar com os nossos inputs gravaria o ledger
         // de um payload no run de outro — devolve o run existente sem rodar.
         const sameInputs =
-          run.strategy_version_id === payload.strategyVersionId &&
+          run.strategy_version_id === version.id &&
           run.interval === definition.interval &&
           run.date_from?.getTime() === dateFrom.getTime() &&
           run.date_to?.getTime() === dateTo.getTime() &&
@@ -606,6 +606,14 @@ export const paperPlugin: Plugin<PaperRouteOptions> = {
             .location(`/paper/backtests/${existing.id}`);
         }
 
+        // Heartbeat do lease: renova `started_at` a cada minuto enquanto
+        // este processo executa; parar de renovar (morte/trava) é o que
+        // autoriza a reconciliação a falhar o run depois do corte.
+        const heartbeat = setInterval(() => {
+          void runs.touchHeartbeat(owner, run.id).catch(() => undefined);
+        }, 60_000);
+        heartbeat.unref?.();
+
         let seriesList;
         try {
           seriesList = await Promise.all(
@@ -621,6 +629,7 @@ export const paperPlugin: Plugin<PaperRouteOptions> = {
             ),
           );
         } catch {
+          clearInterval(heartbeat);
           await runs.transition(owner, run.id, "running", "failed", {
             failureReason: "market_data_unavailable",
           });
@@ -726,9 +735,11 @@ export const paperPlugin: Plugin<PaperRouteOptions> = {
           } catch {
             // Best effort: o erro original é o que volta ao cliente.
           }
+          clearInterval(heartbeat);
           throw error;
         }
 
+        clearInterval(heartbeat);
         return h
           .response(body)
           .code(201)
