@@ -33,6 +33,7 @@ import {
   fetchFills,
   fetchOrders,
   selectBacktestById,
+  type FetchLedgerArgs,
   selectFillsByRun,
   selectOrdersByRun,
 } from "../store/paper/paperSlice.js";
@@ -50,6 +51,12 @@ export default function BacktestDetail(): JSX.Element {
   const [loadError, setLoadError] = useState<ApiError | null>(null);
   const [ordersError, setOrdersError] = useState<ApiError | null>(null);
   const [fillsError, setFillsError] = useState<ApiError | null>(null);
+  // Exact args of the failed ledger request: Retry replays those, so a
+  // failed first page never masquerades as a cursor page (and vice versa).
+  const [failedOrdersArgs, setFailedOrdersArgs] =
+    useState<FetchLedgerArgs | null>(null);
+  const [failedFillsArgs, setFailedFillsArgs] =
+    useState<FetchLedgerArgs | null>(null);
   const [attempt, setAttempt] = useState(0);
   const requests = useRef<{ abort: () => void }[]>([]);
 
@@ -64,64 +71,66 @@ export default function BacktestDetail(): JSX.Element {
     return req;
   }, []);
 
+  const runOrders = useCallback(
+    (args: FetchLedgerArgs) => {
+      const req = track(dispatch(fetchOrders(args)));
+      void req
+        .unwrap()
+        .then(() => {
+          setOrdersError(null);
+          setFailedOrdersArgs(null);
+        })
+        .catch((err: unknown) => {
+          if (!isAbortError(err)) {
+            setOrdersError(err as ApiError);
+            setFailedOrdersArgs(args);
+          }
+        });
+    },
+    [dispatch, track],
+  );
+
+  const runFills = useCallback(
+    (args: FetchLedgerArgs) => {
+      const req = track(dispatch(fetchFills(args)));
+      void req
+        .unwrap()
+        .then(() => {
+          setFillsError(null);
+          setFailedFillsArgs(null);
+        })
+        .catch((err: unknown) => {
+          if (!isAbortError(err)) {
+            setFillsError(err as ApiError);
+            setFailedFillsArgs(args);
+          }
+        });
+    },
+    [dispatch, track],
+  );
+
   const loadLedger = useCallback(() => {
     if (id === undefined) return;
     setOrdersError(null);
     setFillsError(null);
-    const ordersReq = track(
-      dispatch(fetchOrders({ kind: "backtests", runId: id })),
-    );
-    const fillsReq = track(
-      dispatch(fetchFills({ kind: "backtests", runId: id })),
-    );
-    void ordersReq.unwrap().catch((err: unknown) => {
-      if (!isAbortError(err)) setOrdersError(err as ApiError);
-    });
-    void fillsReq.unwrap().catch((err: unknown) => {
-      if (!isAbortError(err)) setFillsError(err as ApiError);
-    });
-  }, [dispatch, id, track]);
+    runOrders({ kind: "backtests", runId: id });
+    runFills({ kind: "backtests", runId: id });
+  }, [id, runOrders, runFills]);
 
   const loadMoreOrders = useCallback(() => {
     if (id === undefined || orders.nextCursor === null) return;
-    const req = track(
-      dispatch(
-        fetchOrders({
-          kind: "backtests",
-          runId: id,
-          cursor: orders.nextCursor,
-        }),
-      ),
-    );
-    void req
-      .unwrap()
-      .then(() => setOrdersError(null))
-      .catch((err: unknown) => {
-        if (!isAbortError(err)) setOrdersError(err as ApiError);
-      });
-  }, [dispatch, id, orders.nextCursor, track]);
+    runOrders({ kind: "backtests", runId: id, cursor: orders.nextCursor });
+  }, [id, orders.nextCursor, runOrders]);
 
   const loadMoreFills = useCallback(() => {
     if (id === undefined || fills.nextCursor === null) return;
-    const req = track(
-      dispatch(
-        fetchFills({ kind: "backtests", runId: id, cursor: fills.nextCursor }),
-      ),
-    );
-    void req
-      .unwrap()
-      .then(() => setFillsError(null))
-      .catch((err: unknown) => {
-        if (!isAbortError(err)) setFillsError(err as ApiError);
-      });
-  }, [dispatch, id, fills.nextCursor, track]);
+    runFills({ kind: "backtests", runId: id, cursor: fills.nextCursor });
+  }, [id, fills.nextCursor, runFills]);
 
-  // A failed cursor page retries that cursor (loaded pages stay); only a
-  // failed first page reloads from page one.
   const retryOrders = () =>
-    orders.items.length > 0 ? loadMoreOrders() : loadLedger();
+    failedOrdersArgs !== null ? runOrders(failedOrdersArgs) : loadLedger();
   const retryFills = () =>
-    fills.items.length > 0 ? loadMoreFills() : loadLedger();
+    failedFillsArgs !== null ? runFills(failedFillsArgs) : loadLedger();
 
   const load = useCallback(() => {
     if (id === undefined) return;

@@ -268,8 +268,13 @@ interface PaperFullState {
   liveReads: Record<string, string>;
   /** Run whose read currently owns the shared "live" op slot (or "__list__"). */
   liveOpRunId: string | null;
-  /** Latest mutation requestId per entity (`strategy:<id>` / `live:<id>`). */
-  mutationByEntity: Record<string, string>;
+  /**
+   * In-flight mutation requestIds per entity (`strategy:<id>` / `live:<id>`),
+   * oldest first. Only the top applies its result; a success seals the
+   * stack (older responses stay ignored), while a failure pops just itself
+   * so an earlier still-pending mutation can still land.
+   */
+  mutationStackByEntity: Record<string, string[]>;
   /** Owner the cache was built for; a different sign-in resets it. */
   sessionUserId: string | null;
   versionsByStrategy: Record<string, PaperStrategyVersionDto[]>;
@@ -295,7 +300,7 @@ function freshState(sessionUserId: string | null = null): PaperFullState {
     activeMutations: [],
     liveReads: {},
     liveOpRunId: null,
-    mutationByEntity: {},
+    mutationStackByEntity: {},
     sessionUserId,
     versionsByStrategy: {},
     ordersByRun: {},
@@ -319,7 +324,7 @@ function resetPaperState(
   state.activeMutations = fresh.activeMutations;
   state.liveReads = fresh.liveReads;
   state.liveOpRunId = fresh.liveOpRunId;
-  state.mutationByEntity = fresh.mutationByEntity;
+  state.mutationStackByEntity = fresh.mutationStackByEntity;
   state.sessionUserId = fresh.sessionUserId;
   state.versionsByStrategy =
     fresh.versionsByStrategy as unknown as typeof state.versionsByStrategy;
@@ -395,6 +400,38 @@ function failOp(
   state.error = error ?? { code: "network", message: "API unreachable" };
 }
 
+function pushMutationKey(
+  state: Draft<PaperFullState>,
+  key: string,
+  requestId: string,
+): void {
+  const stack = state.mutationStackByEntity[key] ?? [];
+  stack.push(requestId);
+  state.mutationStackByEntity[key] = stack;
+}
+function isCurrentMutation(
+  state: Draft<PaperFullState>,
+  key: string,
+  requestId: string,
+): boolean {
+  const stack = state.mutationStackByEntity[key];
+  return stack !== undefined && stack[stack.length - 1] === requestId;
+}
+function dropMutationKey(
+  state: Draft<PaperFullState>,
+  key: string,
+  requestId: string,
+): void {
+  const stack = state.mutationStackByEntity[key];
+  if (stack === undefined) return;
+  const next = stack.filter((id) => id !== requestId);
+  if (next.length > 0) state.mutationStackByEntity[key] = next;
+  else delete state.mutationStackByEntity[key];
+}
+function sealMutationKey(state: Draft<PaperFullState>, key: string): void {
+  delete state.mutationStackByEntity[key];
+}
+
 function ledgerKey(kind: PaperLedgerKind, runId: string): string {
   return `${kind}:${runId}`;
 }
@@ -466,43 +503,67 @@ const paperSlice = createSlice({
       )
       .addCase(updateStrategy.pending, (state, action) => {
         startMutation(state, action.meta.requestId);
-        state.mutationByEntity[`strategy:${action.meta.arg.id}`] =
-          action.meta.requestId;
+        pushMutationKey(
+          state,
+          `strategy:${action.meta.arg.id}`,
+          action.meta.requestId,
+        );
       })
-      .addCase(updateStrategy.rejected, (state, action) =>
+      .addCase(updateStrategy.rejected, (state, action) => {
         failMutation(
           state,
           action.meta.requestId,
           action.meta.aborted,
           action.payload,
-        ),
-      )
+        );
+        dropMutationKey(
+          state,
+          `strategy:${action.meta.arg.id}`,
+          action.meta.requestId,
+        );
+      })
       .addCase(deleteStrategy.pending, (state, action) => {
         startMutation(state, action.meta.requestId);
-        state.mutationByEntity[`strategy:${action.meta.arg}`] =
-          action.meta.requestId;
+        pushMutationKey(
+          state,
+          `strategy:${action.meta.arg}`,
+          action.meta.requestId,
+        );
       })
-      .addCase(deleteStrategy.rejected, (state, action) =>
+      .addCase(deleteStrategy.rejected, (state, action) => {
         failMutation(
           state,
           action.meta.requestId,
           action.meta.aborted,
           action.payload,
-        ),
-      )
+        );
+        dropMutationKey(
+          state,
+          `strategy:${action.meta.arg}`,
+          action.meta.requestId,
+        );
+      })
       .addCase(createVersion.pending, (state, action) => {
         startMutation(state, action.meta.requestId);
-        state.mutationByEntity[`strategy:${action.meta.arg.strategyId}`] =
-          action.meta.requestId;
+        pushMutationKey(
+          state,
+          `strategy:${action.meta.arg.strategyId}`,
+          action.meta.requestId,
+        );
       })
-      .addCase(createVersion.rejected, (state, action) =>
+      .addCase(createVersion.rejected, (state, action) => {
         failMutation(
           state,
           action.meta.requestId,
           action.meta.aborted,
           action.payload,
-        ),
-      )
+        );
+        dropMutationKey(
+          state,
+          `strategy:${action.meta.arg.strategyId}`,
+          action.meta.requestId,
+        );
+      })
       .addCase(submitBacktest.pending, (state, action) =>
         startMutation(state, action.meta.requestId),
       )
@@ -527,43 +588,67 @@ const paperSlice = createSlice({
       )
       .addCase(pauseLive.pending, (state, action) => {
         startMutation(state, action.meta.requestId);
-        state.mutationByEntity[`live:${action.meta.arg}`] =
-          action.meta.requestId;
+        pushMutationKey(
+          state,
+          `live:${action.meta.arg}`,
+          action.meta.requestId,
+        );
       })
-      .addCase(pauseLive.rejected, (state, action) =>
+      .addCase(pauseLive.rejected, (state, action) => {
         failMutation(
           state,
           action.meta.requestId,
           action.meta.aborted,
           action.payload,
-        ),
-      )
+        );
+        dropMutationKey(
+          state,
+          `live:${action.meta.arg}`,
+          action.meta.requestId,
+        );
+      })
       .addCase(resumeLive.pending, (state, action) => {
         startMutation(state, action.meta.requestId);
-        state.mutationByEntity[`live:${action.meta.arg}`] =
-          action.meta.requestId;
+        pushMutationKey(
+          state,
+          `live:${action.meta.arg}`,
+          action.meta.requestId,
+        );
       })
-      .addCase(resumeLive.rejected, (state, action) =>
+      .addCase(resumeLive.rejected, (state, action) => {
         failMutation(
           state,
           action.meta.requestId,
           action.meta.aborted,
           action.payload,
-        ),
-      )
+        );
+        dropMutationKey(
+          state,
+          `live:${action.meta.arg}`,
+          action.meta.requestId,
+        );
+      })
       .addCase(stopLive.pending, (state, action) => {
         startMutation(state, action.meta.requestId);
-        state.mutationByEntity[`live:${action.meta.arg}`] =
-          action.meta.requestId;
+        pushMutationKey(
+          state,
+          `live:${action.meta.arg}`,
+          action.meta.requestId,
+        );
       })
-      .addCase(stopLive.rejected, (state, action) =>
+      .addCase(stopLive.rejected, (state, action) => {
         failMutation(
           state,
           action.meta.requestId,
           action.meta.aborted,
           action.payload,
-        ),
-      );
+        );
+        dropMutationKey(
+          state,
+          `live:${action.meta.arg}`,
+          action.meta.requestId,
+        );
+      });
 
     builder
       .addCase(fetchStrategies.fulfilled, (state, action) => {
@@ -687,35 +772,64 @@ const paperSlice = createSlice({
         // A later mutation for the same strategy (e.g. delete) supersedes
         // this response; applying it would resurrect stale state.
         if (
-          state.mutationByEntity[`strategy:${action.meta.arg.id}`] ===
-          action.meta.requestId
+          isCurrentMutation(
+            state,
+            `strategy:${action.meta.arg.id}`,
+            action.meta.requestId,
+          )
         ) {
+          sealMutationKey(state, `strategy:${action.meta.arg.id}`);
           strategiesAdapter.upsertOne(state.strategies, action.payload);
           state.error = null;
+        } else {
+          dropMutationKey(
+            state,
+            `strategy:${action.meta.arg.id}`,
+            action.meta.requestId,
+          );
         }
         settleMutation(state, action.meta.requestId);
       })
       .addCase(deleteStrategy.fulfilled, (state, action) => {
         if (!state.activeMutations.includes(action.meta.requestId)) return;
         if (
-          state.mutationByEntity[`strategy:${action.meta.arg}`] ===
-          action.meta.requestId
+          isCurrentMutation(
+            state,
+            `strategy:${action.meta.arg}`,
+            action.meta.requestId,
+          )
         ) {
+          sealMutationKey(state, `strategy:${action.meta.arg}`);
           strategiesAdapter.removeOne(state.strategies, action.payload);
           delete state.versionsByStrategy[action.payload];
           state.error = null;
+        } else {
+          dropMutationKey(
+            state,
+            `strategy:${action.meta.arg}`,
+            action.meta.requestId,
+          );
         }
         settleMutation(state, action.meta.requestId);
       })
       .addCase(createVersion.fulfilled, (state, action) => {
         if (!state.activeMutations.includes(action.meta.requestId)) return;
         if (
-          state.mutationByEntity[`strategy:${action.meta.arg.strategyId}`] !==
-          action.meta.requestId
+          !isCurrentMutation(
+            state,
+            `strategy:${action.meta.arg.strategyId}`,
+            action.meta.requestId,
+          )
         ) {
+          dropMutationKey(
+            state,
+            `strategy:${action.meta.arg.strategyId}`,
+            action.meta.requestId,
+          );
           settleMutation(state, action.meta.requestId);
           return;
         }
+        sealMutationKey(state, `strategy:${action.meta.arg.strategyId}`);
         const list = state.versionsByStrategy[action.payload.strategyId] ?? [];
         const rest = list.filter((v) => v.id !== action.payload.id);
         state.versionsByStrategy[action.payload.strategyId] = [
@@ -742,9 +856,13 @@ const paperSlice = createSlice({
       .addCase(pauseLive.fulfilled, (state, action) => {
         if (!state.activeMutations.includes(action.meta.requestId)) return;
         if (
-          state.mutationByEntity[`live:${action.meta.arg}`] ===
-          action.meta.requestId
+          isCurrentMutation(
+            state,
+            `live:${action.meta.arg}`,
+            action.meta.requestId,
+          )
         ) {
+          sealMutationKey(state, `live:${action.meta.arg}`);
           // Invalidate only this run's read slot; another run's pending
           // read keeps its requestId and still applies.
           delete state.liveReads[action.payload.id];
@@ -754,15 +872,25 @@ const paperSlice = createSlice({
           }
           liveAdapter.upsertOne(state.live, action.payload);
           state.error = null;
+        } else {
+          dropMutationKey(
+            state,
+            `live:${action.meta.arg}`,
+            action.meta.requestId,
+          );
         }
         settleMutation(state, action.meta.requestId);
       })
       .addCase(resumeLive.fulfilled, (state, action) => {
         if (!state.activeMutations.includes(action.meta.requestId)) return;
         if (
-          state.mutationByEntity[`live:${action.meta.arg}`] ===
-          action.meta.requestId
+          isCurrentMutation(
+            state,
+            `live:${action.meta.arg}`,
+            action.meta.requestId,
+          )
         ) {
+          sealMutationKey(state, `live:${action.meta.arg}`);
           // Invalidate only this run's read slot; another run's pending
           // read keeps its requestId and still applies.
           delete state.liveReads[action.payload.id];
@@ -772,15 +900,25 @@ const paperSlice = createSlice({
           }
           liveAdapter.upsertOne(state.live, action.payload);
           state.error = null;
+        } else {
+          dropMutationKey(
+            state,
+            `live:${action.meta.arg}`,
+            action.meta.requestId,
+          );
         }
         settleMutation(state, action.meta.requestId);
       })
       .addCase(stopLive.fulfilled, (state, action) => {
         if (!state.activeMutations.includes(action.meta.requestId)) return;
         if (
-          state.mutationByEntity[`live:${action.meta.arg}`] ===
-          action.meta.requestId
+          isCurrentMutation(
+            state,
+            `live:${action.meta.arg}`,
+            action.meta.requestId,
+          )
         ) {
+          sealMutationKey(state, `live:${action.meta.arg}`);
           // Invalidate only this run's read slot; another run's pending
           // read keeps its requestId and still applies.
           delete state.liveReads[action.payload.id];
@@ -790,6 +928,12 @@ const paperSlice = createSlice({
           }
           liveAdapter.upsertOne(state.live, action.payload);
           state.error = null;
+        } else {
+          dropMutationKey(
+            state,
+            `live:${action.meta.arg}`,
+            action.meta.requestId,
+          );
         }
         settleMutation(state, action.meta.requestId);
       })

@@ -494,3 +494,34 @@ describe("paper mutation ordering", () => {
     expect(selectLiveById(store.getState(), "l1")?.status).toBe("stopped");
   });
 });
+
+describe("paper mutation ordering on failure", () => {
+  it("retains a successful update when the superseding delete fails", async () => {
+    const { listPaperStrategies, updatePaperStrategy, deletePaperStrategy } =
+      await loadMocks();
+    listPaperStrategies.mockResolvedValueOnce({ items: [strategy("s1")] });
+    let resolveUpdate!: (v: PaperStrategyDto) => void;
+    updatePaperStrategy.mockReturnValueOnce(
+      new Promise<PaperStrategyDto>((resolve) => {
+        resolveUpdate = resolve;
+      }),
+    );
+    deletePaperStrategy.mockRejectedValueOnce(
+      new HttpApiError(503, "delete down"),
+    );
+    const store = await makeAuthedStore();
+    await store.dispatch(fetchStrategies());
+
+    const updating = store.dispatch(
+      updateStrategy({ id: "s1", patch: { enabled: false } }),
+    );
+    await store.dispatch(deleteStrategy("s1"));
+    resolveUpdate({ ...strategy("s1"), enabled: false });
+    await updating;
+
+    const { selectAllStrategies } = await import("./paperSlice.js");
+    expect(selectAllStrategies(store.getState()).map((s) => s.enabled)).toEqual(
+      [false],
+    );
+  });
+});

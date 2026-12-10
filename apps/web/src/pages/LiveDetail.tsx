@@ -55,6 +55,7 @@ import {
   selectFillsByRun,
   selectLiveById,
   selectOrdersByRun,
+  type FetchLedgerArgs,
   stopLive,
 } from "../store/paper/paperSlice.js";
 
@@ -76,6 +77,10 @@ export default function LiveDetail(): JSX.Element {
   const [ordersError, setOrdersError] = useState<ApiError | null>(null);
   const [fillsError, setFillsError] = useState<ApiError | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [failedOrdersArgs, setFailedOrdersArgs] =
+    useState<FetchLedgerArgs | null>(null);
+  const [failedFillsArgs, setFailedFillsArgs] =
+    useState<FetchLedgerArgs | null>(null);
   const [attempt, setAttempt] = useState(0);
   const requests = useRef<{ abort: () => void }[]>([]);
 
@@ -94,66 +99,88 @@ export default function LiveDetail(): JSX.Element {
     <T extends { abort: () => void; unwrap: () => Promise<unknown> }>(
       req: T,
       onError: (err: ApiError) => void,
+      onSuccess?: () => void,
     ): T => {
       ledgerInFlight.current += 1;
       const settle = () => {
         ledgerInFlight.current = Math.max(0, ledgerInFlight.current - 1);
       };
       void (req as unknown as Promise<unknown>).then(settle, settle);
-      void req.unwrap().catch((err: unknown) => {
-        if (!isAbortError(err)) onError(err as ApiError);
-      });
+      void req
+        .unwrap()
+        .then(() => onSuccess?.())
+        .catch((err: unknown) => {
+          if (!isAbortError(err)) onError(err as ApiError);
+        });
       return track(req);
     },
     [track],
+  );
+
+  const runOrders = useCallback(
+    (args: FetchLedgerArgs) => {
+      trackLedger(
+        dispatch(fetchOrders(args)),
+        (err) => {
+          setOrdersError(err);
+          setFailedOrdersArgs(args);
+        },
+        () => {
+          setOrdersError(null);
+          setFailedOrdersArgs(null);
+        },
+      );
+    },
+    [dispatch, trackLedger],
+  );
+
+  const runFills = useCallback(
+    (args: FetchLedgerArgs) => {
+      trackLedger(
+        dispatch(fetchFills(args)),
+        (err) => {
+          setFillsError(err);
+          setFailedFillsArgs(args);
+        },
+        () => {
+          setFillsError(null);
+          setFailedFillsArgs(null);
+        },
+      );
+    },
+    [dispatch, trackLedger],
   );
 
   const loadLedger = useCallback(() => {
     if (id === undefined) return;
     setOrdersError(null);
     setFillsError(null);
-    trackLedger(
-      dispatch(fetchOrders({ kind: "live-simulations", runId: id })),
-      setOrdersError,
-    );
-    trackLedger(
-      dispatch(fetchFills({ kind: "live-simulations", runId: id })),
-      setFillsError,
-    );
-  }, [dispatch, id, trackLedger]);
+    runOrders({ kind: "live-simulations", runId: id });
+    runFills({ kind: "live-simulations", runId: id });
+  }, [id, runOrders, runFills]);
 
   const loadMoreOrders = useCallback(() => {
     if (id === undefined || orders.nextCursor === null) return;
-    trackLedger(
-      dispatch(
-        fetchOrders({
-          kind: "live-simulations",
-          runId: id,
-          cursor: orders.nextCursor,
-        }),
-      ),
-      setOrdersError,
-    );
-  }, [dispatch, id, orders.nextCursor, trackLedger]);
+    runOrders({
+      kind: "live-simulations",
+      runId: id,
+      cursor: orders.nextCursor,
+    });
+  }, [id, orders.nextCursor, runOrders]);
 
   const loadMoreFills = useCallback(() => {
     if (id === undefined || fills.nextCursor === null) return;
-    trackLedger(
-      dispatch(
-        fetchFills({
-          kind: "live-simulations",
-          runId: id,
-          cursor: fills.nextCursor,
-        }),
-      ),
-      setFillsError,
-    );
-  }, [dispatch, id, fills.nextCursor, trackLedger]);
+    runFills({
+      kind: "live-simulations",
+      runId: id,
+      cursor: fills.nextCursor,
+    });
+  }, [id, fills.nextCursor, runFills]);
 
   const retryOrders = () =>
-    orders.items.length > 0 ? loadMoreOrders() : loadLedger();
+    failedOrdersArgs !== null ? runOrders(failedOrdersArgs) : loadLedger();
   const retryFills = () =>
-    fills.items.length > 0 ? loadMoreFills() : loadLedger();
+    failedFillsArgs !== null ? runFills(failedFillsArgs) : loadLedger();
 
   const load = useCallback(() => {
     if (id === undefined) return;
