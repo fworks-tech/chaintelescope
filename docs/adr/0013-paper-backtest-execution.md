@@ -66,9 +66,11 @@ intent on the final candle has no next candle and therefore no order or fill.
 ### Determinism
 
 Assets are processed in `definition.assets` order, the timeline is the sorted
-union of candle timestamps, and order ids are a sequential counter. The same
-candles and assumptions always produce identical orders, fills, cash, holdings
-and metrics.
+union of candle timestamps, and order ids are a sequential counter. Asset
+symbols are canonicalised to uppercase (the producer's form), so `btc` and
+`BTC` name the same asset and a pin list containing both is rejected as
+duplicate. The same candles and assumptions always produce identical orders,
+fills, cash, holdings and metrics.
 
 ## Alternatives Considered
 

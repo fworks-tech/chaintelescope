@@ -111,9 +111,16 @@ export function limitFillPrice(
   return reached ? limitPrice : null;
 }
 
-function validateInput(
-  input: PaperBacktestInput,
-): Map<string, PaperCandleSeries> {
+function canonicalAsset(symbol: string): string {
+  const canonical = symbol.trim().toUpperCase();
+  if (canonical === "") throw new Error("strategy has a blank asset");
+  return canonical;
+}
+
+function validateInput(input: PaperBacktestInput): {
+  assets: string[];
+  byAsset: Map<string, PaperCandleSeries>;
+} {
   const { startingBalance, feeBps, slippageBps } = input.config;
   if (!Number.isFinite(startingBalance) || startingBalance <= 0) {
     throw new Error("starting balance must be positive");
@@ -128,25 +135,29 @@ function validateInput(
   ) {
     throw new Error("slippage bps out of range");
   }
-  const assets = input.definition.assets;
+  // Uma forma canônica (a mesma do produtor, uppercase) para pin, dedupe,
+  // lookup da série e simulação: `btc` e `BTC` são o mesmo ativo.
+  const assets = input.definition.assets.map(canonicalAsset);
   if (assets.length === 0) throw new Error("strategy has no assets");
+  if (new Set(assets).size !== assets.length) {
+    throw new Error("strategy has duplicate assets");
+  }
   const byAsset = new Map<string, PaperCandleSeries>();
   for (const series of input.series) {
-    if (byAsset.has(series.asset)) {
-      throw new Error(`duplicate series for ${series.asset}`);
-    }
-    if (!assets.includes(series.asset)) {
-      throw new Error(`series for unpinned asset ${series.asset}`);
+    const asset = canonicalAsset(series.asset);
+    if (byAsset.has(asset)) throw new Error(`duplicate series for ${asset}`);
+    if (!assets.includes(asset)) {
+      throw new Error(`series for unpinned asset ${asset}`);
     }
     if (series.interval !== input.definition.interval) {
       throw new Error("series interval does not match the strategy");
     }
-    byAsset.set(series.asset, series);
+    byAsset.set(asset, series);
   }
   for (const asset of assets) {
     if (!byAsset.has(asset)) throw new Error(`missing series for ${asset}`);
   }
-  return byAsset;
+  return { assets, byAsset };
 }
 
 /**
@@ -158,8 +169,7 @@ function validateInput(
 export function runPaperBacktest(
   input: PaperBacktestInput,
 ): PaperBacktestResult {
-  const byAsset = validateInput(input);
-  const assets = [...input.definition.assets];
+  const { assets, byAsset } = validateInput(input);
   const feeRate = input.config.feeBps / 10_000;
   const slippageRate = input.config.slippageBps / 10_000;
   const allocation = input.config.startingBalance / assets.length;

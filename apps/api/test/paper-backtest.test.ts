@@ -214,6 +214,29 @@ describe("paper backtest", () => {
     );
   });
 
+  it("canonicalises asset pins to the producer's uppercase symbols", () => {
+    const candles = [candle(0, 10, 20), candle(1, 50, 50)];
+    const definition = {
+      ...strategy(group("gt", 15), group("lt", 15)),
+      assets: ["btc"],
+    };
+    const result = runPaperBacktest({
+      definition,
+      series: [series("BTC", candles)],
+      config: { startingBalance: 1000, feeBps: 0, slippageBps: 0 },
+    });
+    expect(result.fills[0]!.asset).toBe("BTC");
+
+    const duplicate = { ...definition, assets: ["btc", "BTC"] };
+    expect(() =>
+      runPaperBacktest({
+        definition: duplicate,
+        series: [series("BTC", candles)],
+        config: { startingBalance: 1000, feeBps: 0, slippageBps: 0 },
+      }),
+    ).toThrow(/duplicate assets/);
+  });
+
   it("rejects invalid assumptions and mismatched series", () => {
     const candles = [candle(0, 10, 10)];
     expect(() =>
