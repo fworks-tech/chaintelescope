@@ -7,6 +7,7 @@
 
 import type { Plugin, Request, Server } from "@hapi/hapi";
 import { TooManyRequestsError } from "../errors/index.js";
+import { clientAddress } from "../http/client-address.js";
 
 export interface RateLimitDecision {
   readonly allowed: boolean;
@@ -44,6 +45,17 @@ export class TokenBucketLimiter implements RateLimiter {
 
   async tryConsume(key: string): Promise<RateLimitDecision> {
     if (this.#buckets.size >= MAX_TRACKED_KEYS) this.#prune();
+
+    // Teto firme: a chave vem do cliente resolvido (XFF), então chave nova
+    // é gratuita para quem chama. Sem isto, girar chaves passaria do cap e
+    // o prune varreria o mapa inteiro a cada request.
+    if (!this.#buckets.has(key)) {
+      while (this.#buckets.size >= MAX_TRACKED_KEYS) {
+        const oldest = this.#buckets.keys().next().value;
+        if (oldest === undefined) break;
+        this.#buckets.delete(oldest);
+      }
+    }
 
     const now = this.#now();
     const current = this.#buckets.get(key) ?? {
@@ -119,7 +131,7 @@ function requestKey(request: Request): string {
     { user?: unknown } | null | undefined;
   return typeof credentials?.user === "string"
     ? `user:${credentials.user}`
-    : `ip:${request.info.remoteAddress}`;
+    : `ip:${clientAddress(request)}`;
 }
 
 export function rateLimitPlugin(options: RateLimitOptions = {}): Plugin<void> {

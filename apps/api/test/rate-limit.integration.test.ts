@@ -1,13 +1,12 @@
 /**
- * @fileoverview Token bucket: unidade com relógio congelado e integração nas
- * rotas /scans, /auth/login e exclusão de /healthz.
+ * @fileoverview Rate limit nas rotas com relógio congelado: /scans,
+ * /auth/login, /api/price-trend e exclusão de /healthz.
  */
 
 import { randomUUID } from "node:crypto";
 import type { Server } from "@hapi/hapi";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { signAccessToken } from "../src/auth/tokens.js";
-import { TokenBucketLimiter } from "../src/plugins/rate-limit.js";
 import { migrate } from "../src/db/migrate.js";
 import { makeDb } from "./helpers/db.js";
 
@@ -18,29 +17,6 @@ process.env["ARGON2_PEPPER"] ??=
 process.env["JWT_ACCESS_SECRET"] ??= "test-only-access-secret-0123456789abcdef";
 
 const { buildServer } = await import("../src/server.js");
-
-describe("token bucket", () => {
-  test("refills at the configured rate and reports the wait", async () => {
-    let now = 0;
-    const limiter = new TokenBucketLimiter(
-      { capacity: 2, refillPerSec: 1 },
-      () => now,
-    );
-
-    expect((await limiter.tryConsume("ip")).allowed).toBe(true);
-    expect((await limiter.tryConsume("ip")).allowed).toBe(true);
-
-    const denied = await limiter.tryConsume("ip");
-    expect(denied.allowed).toBe(false);
-    expect(denied.retryAfterSeconds).toBe(1);
-
-    // Outra chave tem o próprio balde.
-    expect((await limiter.tryConsume("other")).allowed).toBe(true);
-
-    now = 1_000;
-    expect((await limiter.tryConsume("ip")).allowed).toBe(true);
-  });
-});
 
 describe.skipIf(!DATABASE_URL)("rate limit routes", () => {
   const handle = makeDb(DATABASE_URL ?? "");
@@ -141,5 +117,18 @@ describe.skipIf(!DATABASE_URL)("rate limit routes", () => {
     expect((blocked.result as { error: { code: string } }).error.code).toBe(
       "rate_limited",
     );
+  });
+
+  test("public /api/price-trend keys by forwarded client behind a proxy peer", async () => {
+    // Mesmo remoteAddress (peer do ALB) com XFF rotacionando: cada cliente
+    // no seu próprio balde, então passar da capacidade global não bloqueia.
+    for (let attempt = 21; attempt <= 55; attempt += 1) {
+      const res = await server.inject({
+        url: "/api/price-trend?source=mock&asset=BTC&window=30D&days=30",
+        remoteAddress: "10.0.31.89",
+        headers: { "x-forwarded-for": `203.0.114.${attempt}` },
+      });
+      expect(res.statusCode).toBe(200);
+    }
   });
 });

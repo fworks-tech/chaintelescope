@@ -209,6 +209,61 @@ describe.skipIf(!DATABASE_URL)("auth routes", () => {
     }
   });
 
+  test("login throttle keys by forwarded client ip, not the proxy peer", async () => {
+    // Servidor próprio, como no teste acima: o bloqueio tem que ser do IP
+    // encaminhado, não do peer do socket (no inject, sempre 127.0.0.1).
+    const isolated = await buildServer(undefined, {
+      rateLimit: { enabled: false },
+    });
+    await isolated.initialize();
+
+    try {
+      // Cinco falhas com e-mails distintos no mesmo XFF: o bloqueio é do
+      // IP, não de nenhum e-mail.
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        const failed = await isolated.inject({
+          method: "POST",
+          url: "/auth/login",
+          headers: { "x-forwarded-for": "203.0.113.50" },
+          payload: {
+            email: `spray${attempt}@example.com`,
+            password: "wrong password value",
+          },
+        });
+        expect(failed.statusCode).toBe(401);
+      }
+
+      // E-mail novo no mesmo XFF: bloqueado pela chave de IP.
+      const blocked = await isolated.inject({
+        method: "POST",
+        url: "/auth/login",
+        headers: { "x-forwarded-for": "203.0.113.50" },
+        payload: {
+          email: "spray5@example.com",
+          password: "wrong password value",
+        },
+      });
+      expect(blocked.statusCode).toBe(429);
+      expect((blocked.result as { error: { code: string } }).error.code).toBe(
+        "too_many_attempts",
+      );
+
+      // O mesmo e-mail com outro XFF não herda o bloqueio do IP anterior.
+      const otherClient = await isolated.inject({
+        method: "POST",
+        url: "/auth/login",
+        headers: { "x-forwarded-for": "203.0.113.51" },
+        payload: {
+          email: "spray5@example.com",
+          password: "wrong password value",
+        },
+      });
+      expect(otherClient.statusCode).toBe(401);
+    } finally {
+      await isolated.stop({ timeout: 1_000 });
+    }
+  });
+
   test("/auth/me requires a valid bearer token", async () => {
     await register();
     const { body } = await login();
