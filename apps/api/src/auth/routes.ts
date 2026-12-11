@@ -20,7 +20,7 @@ import type {
   ServerStateCookieOptions,
 } from "@hapi/hapi";
 import { AuthRepo } from "../db/repos/auth.js";
-import { clientAddress } from "../plugins/rate-limit.js";
+import { clientAddress } from "../http/client-address.js";
 import { AuthSession } from "./session.js";
 import { tokenStrategy } from "./strategy.js";
 

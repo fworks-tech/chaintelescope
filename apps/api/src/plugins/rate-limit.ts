@@ -7,6 +7,7 @@
 
 import type { Plugin, Request, Server } from "@hapi/hapi";
 import { TooManyRequestsError } from "../errors/index.js";
+import { clientAddress } from "../http/client-address.js";
 
 export interface RateLimitDecision {
   readonly allowed: boolean;
@@ -44,6 +45,17 @@ export class TokenBucketLimiter implements RateLimiter {
 
   async tryConsume(key: string): Promise<RateLimitDecision> {
     if (this.#buckets.size >= MAX_TRACKED_KEYS) this.#prune();
+
+    // Teto firme: a chave vem do cliente resolvido (XFF), então chave nova
+    // é gratuita para quem chama. Sem isto, girar chaves passaria do cap e
+    // o prune varreria o mapa inteiro a cada request.
+    if (!this.#buckets.has(key)) {
+      while (this.#buckets.size >= MAX_TRACKED_KEYS) {
+        const oldest = this.#buckets.keys().next().value;
+        if (oldest === undefined) break;
+        this.#buckets.delete(oldest);
+      }
+    }
 
     const now = this.#now();
     const current = this.#buckets.get(key) ?? {
@@ -108,65 +120,18 @@ export interface RateLimitOptions {
   readonly enabled?: boolean;
   readonly now?: () => number;
   readonly rules?: readonly RateLimitRule[];
-  /**
-   * Entradas do `X-Forwarded-For` anexadas pelos proxies confiáveis a pular
-   * da direita ao resolver o cliente (ver `clientAddress`). Padrão 1 (ALB);
-   * 0 confia só no anexo do ALB (válido se o Vercel sumir do caminho).
-   */
-  readonly trustedProxyHops?: number;
 }
 
 function matches(path: string, prefix: string): boolean {
   return path === prefix || path.startsWith(`${prefix}/`);
 }
 
-/**
- * Endereço do cliente para chaves de limite por IP, resolvido pela cadeia
- * de proxies confiáveis.
- *
- * Atrás do ALB (e dos rewrites do Vercel) o peer do socket é o nó do proxy,
- * compartilhado por todos os clientes; usar `remoteAddress` colocaria todo
- * mundo no mesmo balde. Cada proxy anexa o endereço de quem o chamou ao
- * `X-Forwarded-For`: a entrada mais à direita é o peer que o ALB recebeu
- * (egresso do Vercel no caminho web), não o cliente. `trustedProxyHops`
- * pula esse segmento confiável a partir da direita — 1 por padrão (só o
- * anexo do ALB) — e o cliente é a primeira entrada além dele; entradas à
- * esquerda disso foram alegadas pelo cliente antes do primeiro proxy e são
- * ignoradas. Sem XFF, vale o peer do socket.
- *
- * shortcut: falar direto com o ALB com 2+ entradas forjadas resolve para a
- * entrada alegada (não há como distinguir, na aplicação, de uma cadeia
- * Vercel+ALB honesta). Mitigar de verdade exige restringir a origem ao
- * egresso do Vercel (WAF/security group), não parsing de cabeçalho. O
- * throttle de login mantém a chave por e-mail como trava independente.
- */
-export function clientAddress(
-  request: Request,
-  trustedProxyHops = 1,
-): string {
-  const forwarded: unknown = request.headers["x-forwarded-for"];
-  const raw =
-    typeof forwarded === "string"
-      ? forwarded
-      : Array.isArray(forwarded)
-        ? forwarded.join(",")
-        : undefined;
-  const entries =
-    raw
-      ?.split(",")
-      .map((entry) => entry.trim())
-      .filter((entry) => entry.length > 0) ?? [];
-  if (entries.length === 0) return request.info.remoteAddress;
-  const index = Math.max(0, entries.length - 1 - trustedProxyHops);
-  return entries[index] ?? request.info.remoteAddress;
-}
-
-function requestKey(request: Request, trustedProxyHops: number): string {
+function requestKey(request: Request): string {
   const credentials = request.auth.credentials as
     { user?: unknown } | null | undefined;
   return typeof credentials?.user === "string"
     ? `user:${credentials.user}`
-    : `ip:${clientAddress(request, trustedProxyHops)}`;
+    : `ip:${clientAddress(request)}`;
 }
 
 export function rateLimitPlugin(options: RateLimitOptions = {}): Plugin<void> {
@@ -177,10 +142,6 @@ export function rateLimitPlugin(options: RateLimitOptions = {}): Plugin<void> {
       if (options.enabled === false) return;
 
       const rules = options.rules ?? DEFAULT_RULES;
-      const trustedProxyHops = Math.max(
-        0,
-        Math.floor(options.trustedProxyHops ?? 1),
-      );
       const limiters = rules.map(
         (rule) =>
           [
@@ -200,9 +161,7 @@ export function rateLimitPlugin(options: RateLimitOptions = {}): Plugin<void> {
         if (matched === undefined) return h.continue;
 
         const [rule, limiter] = matched;
-        const decision = await limiter.tryConsume(
-          requestKey(request, trustedProxyHops),
-        );
+        const decision = await limiter.tryConsume(requestKey(request));
         if (!decision.allowed) {
           throw new TooManyRequestsError(
             "rate_limited",
