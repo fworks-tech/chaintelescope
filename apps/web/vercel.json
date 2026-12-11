@@ -2,12 +2,12 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "rewrites": [
     { "source": "/api/:path*", "destination": "https://hasheyes.flabs.tech/api/:path*" },
-    { "source": "/auth/:path*", "destination": "http://Chaint-ApiLB-EJxtXC5eNxve-290052032.us-east-1.elb.amazonaws.com/auth/:path*" },
-    { "source": "/paper", "has": [{ "type": "header", "key": "accept", "value": "application/json" }], "destination": "http://Chaint-ApiLB-EJxtXC5eNxve-290052032.us-east-1.elb.amazonaws.com/paper" },
-    { "source": "/paper/:path*", "has": [{ "type": "header", "key": "accept", "value": "application/json" }], "destination": "http://Chaint-ApiLB-EJxtXC5eNxve-290052032.us-east-1.elb.amazonaws.com/paper/:path*" },
-    { "source": "/scans", "destination": "http://Chaint-ApiLB-EJxtXC5eNxve-290052032.us-east-1.elb.amazonaws.com/scans" },
-    { "source": "/scans/:path*", "destination": "http://Chaint-ApiLB-EJxtXC5eNxve-290052032.us-east-1.elb.amazonaws.com/scans/:path*" },
-    { "source": "/newsletter/subscribe", "destination": "http://Chaint-ApiLB-EJxtXC5eNxve-290052032.us-east-1.elb.amazonaws.com/newsletter/subscribe" },
+    { "source": "/auth/:path*", "destination": "https://api.chaintelescope.flabs.tech/auth/:path*" },
+    { "source": "/paper", "has": [{ "type": "header", "key": "accept", "value": "application/json" }], "destination": "https://api.chaintelescope.flabs.tech/paper" },
+    { "source": "/paper/:path*", "has": [{ "type": "header", "key": "accept", "value": "application/json" }], "destination": "https://api.chaintelescope.flabs.tech/paper/:path*" },
+    { "source": "/scans", "destination": "https://api.chaintelescope.flabs.tech/scans" },
+    { "source": "/scans/:path*", "destination": "https://api.chaintelescope.flabs.tech/scans/:path*" },
+    { "source": "/newsletter/subscribe", "destination": "https://api.chaintelescope.flabs.tech/newsletter/subscribe" },
     { "source": "/((?!api/).*)", "destination": "/index.html" }
   ]
 }
