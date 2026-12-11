@@ -45,7 +45,7 @@ CI (`build` job) runs the generator after `pnpm -r build` and fails on `git diff
 | `GET /api/news`              | 200       | 200  | 200   | 422             | —                | —        |
 | `GET /api/snapshot`          | 503       | 503  | —     | —               | —                | —        |
 
-`GET /api/news` serves only rights-approved sources (`packages/shared/src/news-sources.ts`). The `watchlist` query filters by title substring / lowercase tag; when nothing matches, it falls back to the latest items of every approved source (mirrors the Python `_filter_by_watchlist`), so a non-empty result does not guarantee a watchlist match. An empty table is a valid `200 []`.
+`GET /api/news` serves only rights-approved sources (`packages/shared/src/news-sources.ts`). The `watchlist` query filters by title substring / lowercase tag; when nothing matches, it falls back to the latest items from the pool of approved sources — one global `limit` across sources, not items from every source (mirrors the Python `_filter_by_watchlist`), so a non-empty result does not guarantee a watchlist match. An empty table is a valid `200 []`.
 
 Every `429` from the token bucket (`#121`) is outside this matrix; it is covered by `test/rate-limit.integration.test.ts` with a frozen clock. The bucket has four rules: `/scans` 30/min, `/api` 30/min (this also gates `price-trend`/`snapshot`), `/auth/login` 5/min, other `/auth/*` 10/min. Every error body follows `{ error: { code, message, requestId }, details? }` from `#118`.
 
