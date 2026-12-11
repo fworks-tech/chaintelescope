@@ -1,7 +1,7 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "rewrites": [
-    { "source": "/api/:path*", "destination": "https://hasheyes.flabs.tech/api/:path*" },
+    { "source": "/api/:path*", "destination": "https://api.chaintelescope.flabs.tech/api/:path*" },
     { "source": "/auth/:path*", "destination": "https://api.chaintelescope.flabs.tech/auth/:path*" },
     { "source": "/paper/:path*", "has": [{ "type": "header", "key": "accept", "value": "application/json" }], "destination": "https://api.chaintelescope.flabs.tech/paper/:path*" },
     { "source": "/paper/:path*", "has": [{ "type": "header", "key": "origin", "value": ".+" }], "destination": "https://api.chaintelescope.flabs.tech/paper/:path*" },
