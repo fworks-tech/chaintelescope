@@ -180,10 +180,12 @@ async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
  * the same origin: `vercel.json` rewrites those prefixes to the Node ALB,
  * so no dashboard env var is required for login/paper to work.
  */
-export function getNodeBaseUrl(): string {
-  const configured = import.meta.env.VITE_NODE_API_BASE_URL?.replace(/\/$/, "");
-  const base =
-    configured ?? (import.meta.env.PROD ? window.location.origin : "");
+export function resolveNodeBaseUrl(
+  configured: string | undefined,
+  isProd: boolean,
+  origin: string,
+): string {
+  const base = configured ?? (isProd ? origin : "");
   if (!base) {
     throw new HttpApiError(
       503,
@@ -192,6 +194,14 @@ export function getNodeBaseUrl(): string {
     );
   }
   return base;
+}
+
+export function getNodeBaseUrl(): string {
+  return resolveNodeBaseUrl(
+    import.meta.env.VITE_NODE_API_BASE_URL?.replace(/\/$/, ""),
+    import.meta.env.PROD,
+    typeof window === "undefined" ? "" : window.location.origin,
+  );
 }
 
 interface NodeJsonOptions {
