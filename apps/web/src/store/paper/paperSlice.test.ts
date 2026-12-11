@@ -443,6 +443,23 @@ describe("paper store hardening", () => {
     ).toEqual(Array.from({ length: 25 }, (_unused, index) => index + 1));
   });
 
+  it("fails when version history never ends", async () => {
+    const { listPaperVersions } = await loadMocks();
+    listPaperVersions.mockImplementation((_token, _strategyId, args) => {
+      const page = args?.cursor === undefined ? 1 : Number(args.cursor) + 1;
+      return Promise.resolve({
+        items: [version(page)],
+        nextCursor: String(page),
+      });
+    });
+    const store = await makeAuthedStore();
+
+    const result = await store.dispatch(fetchVersions("s1"));
+
+    expect(fetchVersions.rejected.match(result)).toBe(true);
+    expect(listPaperVersions).toHaveBeenCalledTimes(200);
+  });
+
   it("does not overwrite a full report with the list placeholder", async () => {
     const { getPaperBacktest, listPaperBacktests } = await loadMocks();
     const full = {

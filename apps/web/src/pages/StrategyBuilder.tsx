@@ -106,6 +106,7 @@ export default function StrategyBuilder(): JSX.Element {
 
   useEffect(() => {
     if (strategyId === undefined) return;
+    let alive = true;
     setDefinition(null);
     setCurrentVersion(null);
     setLoadError(null);
@@ -114,14 +115,18 @@ export default function StrategyBuilder(): JSX.Element {
     void request
       .unwrap()
       .then(({ items }) => {
+        if (!alive) return;
         const latest = items.at(-1);
         setCurrentVersion(latest ?? null);
         setDefinition(latest?.definition ?? defaultDefinition());
       })
       .catch((err: unknown) => {
-        if (!isAbortError(err)) setLoadError(err as ApiError);
+        if (alive && !isAbortError(err)) setLoadError(err as ApiError);
       });
-    return () => request.abort();
+    return () => {
+      alive = false;
+      request.abort();
+    };
   }, [dispatch, strategyId, attempt]);
 
   const errors = useMemo(

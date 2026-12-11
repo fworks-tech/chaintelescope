@@ -1,8 +1,15 @@
+import json
 import unittest
 import xml.etree.ElementTree as ET
 from datetime import UTC, datetime
 
-from src.data.news.ingestion import ATOM_NS, _parse_atom_entry, _parse_date, _parse_rss_entry
+from src.data.news.ingestion import (
+    ATOM_NS,
+    _parse_atom_entry,
+    _parse_date,
+    _parse_federal_register,
+    _parse_rss_entry,
+)
 
 ATOM_XML = """<?xml version="1.0" encoding="UTF-8"?>
 <feed xmlns="http://www.w3.org/2005/Atom">
@@ -139,6 +146,34 @@ class ParseRssEntryTests(unittest.TestCase):
         self.assertIsNotNone(item)
         self.assertEqual(item.title, "RSS item with no link")
         self.assertEqual(item.url, SOURCE_URL)
+
+
+class ParseFederalRegisterTests(unittest.TestCase):
+    def test_maps_results_to_feed_items(self):
+        payload = json.dumps(
+            {
+                "results": [
+                    {
+                        "title": "Crypto custody rule",
+                        "html_url": "https://www.federalregister.gov/documents/2026/1/x",
+                        "publication_date": "2026-01-15",
+                        "type": "Rule",
+                    },
+                    {"title": "", "html_url": "https://example.com/empty"},
+                    {"title": "No link doc", "publication_date": "2026-01-16"},
+                ]
+            }
+        ).encode()
+        items = _parse_federal_register(payload, SOURCE_URL)
+        self.assertEqual(len(items), 2)
+        self.assertEqual(items[0].title, "Crypto custody rule")
+        self.assertEqual(items[0].url, "https://www.federalregister.gov/documents/2026/1/x")
+        self.assertEqual(items[0].tags, ["Rule"])
+        self.assertEqual(items[0].published_at, datetime(2026, 1, 15, tzinfo=UTC))
+        self.assertEqual(items[1].url, SOURCE_URL)
+
+    def test_returns_empty_for_malformed_payload(self):
+        self.assertEqual(_parse_federal_register(b'{"count": 0}', SOURCE_URL), [])
 
 
 if __name__ == "__main__":

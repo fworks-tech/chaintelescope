@@ -24,6 +24,7 @@ import {
   pausePaperLive,
   refreshSession,
   register,
+  resolveNodeBaseUrl,
   resumePaperLive,
   stopPaperLive,
   submitPaperBacktest,
@@ -177,6 +178,29 @@ describe("snapshot contract", () => {
     const url = String(fetchMock.mock.calls[0]?.[0]);
     expect(url).toContain("/api/snapshot?");
     expect(url).toContain("window=30D");
+  });
+});
+
+describe("resolveNodeBaseUrl", () => {
+  it("falls back to the page origin in prod builds", () => {
+    expect(
+      resolveNodeBaseUrl(undefined, true, "https://chaintelescope.flabs.tech"),
+    ).toBe("https://chaintelescope.flabs.tech");
+  });
+
+  it("prefers the configured base over the prod fallback", () => {
+    expect(
+      resolveNodeBaseUrl("https://node.test", true, "https://app.test"),
+    ).toBe("https://node.test");
+  });
+
+  it("throws in dev builds and on an explicit empty value", () => {
+    expect(() => resolveNodeBaseUrl(undefined, false, "http://localhost:5173")).toThrow(
+      expect.objectContaining({ code: "node_api_not_configured" }),
+    );
+    expect(() => resolveNodeBaseUrl("", true, "https://app.test")).toThrow(
+      expect.objectContaining({ code: "node_api_not_configured" }),
+    );
   });
 });
 

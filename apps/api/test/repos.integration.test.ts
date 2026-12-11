@@ -128,9 +128,12 @@ describe.skipIf(!DATABASE_URL)("typed query layer", () => {
     expect(
       (await listNews({ assets: ["sol"], limit: 10 }))[0]?.title,
     ).toBe("Layer-1 activity rotates");
+    // Sem match, espelha o fallback Python (`filtered or items`): últimas de tudo.
     expect(
-      await listNews({ assets: ["MISSING"], limit: 10 }),
-    ).toHaveLength(0);
+      (await listNews({ assets: ["MISSING"], limit: 10 })).map(
+        (row) => row.title,
+      ),
+    ).toEqual(["Local weather", "Layer-1 activity rotates", "ETF flows rebound"]);
     expect(
       await listNews({ assets: [], limit: 2 }),
     ).toHaveLength(2);

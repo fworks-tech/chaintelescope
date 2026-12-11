@@ -75,6 +75,7 @@ export default function Paper(): JSX.Element {
   const [description, setDescription] = useState("");
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [strategiesError, setStrategiesError] = useState<ApiError | null>(null);
+  const [createError, setCreateError] = useState<ApiError | null>(null);
   const requests = useRef<{ abort: () => void }[]>([]);
 
   const loadAll = useCallback(() => {
@@ -100,6 +101,7 @@ export default function Paper(): JSX.Element {
   }, [loadAll]);
 
   const create = async () => {
+    setCreateError(null);
     const request = dispatch(
       createStrategy({ name: name.trim(), description: description.trim() }),
     );
@@ -108,6 +110,15 @@ export default function Paper(): JSX.Element {
     const result = await request;
     if (createStrategy.fulfilled.match(result)) {
       navigate(`/paper/strategies/${result.payload.id}/builder`);
+      return;
+    }
+    if (createStrategy.rejected.match(result) && !result.meta.aborted) {
+      setCreateError(
+        (result.payload as ApiError | undefined) ?? {
+          code: "unknown",
+          message: "Could not create the strategy.",
+        },
+      );
     }
   };
 
@@ -172,6 +183,11 @@ export default function Paper(): JSX.Element {
           <Typography variant="h6" component="h2">
             New strategy
           </Typography>
+          {createError !== null ? (
+            <Alert severity="error" sx={{ mt: 1.5 }}>
+              {formatApiError(createError)}
+            </Alert>
+          ) : null}
           <Stack
             component="form"
             direction={{ xs: "column", sm: "row" }}

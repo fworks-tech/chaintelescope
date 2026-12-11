@@ -18,6 +18,10 @@ from src.data.news.sources import (
 
 TODAY = date(2026, 11, 24)
 SEC_FEED = "https://www.sec.gov/news/pressreleases.rss"
+FEDERAL_REGISTER_FEED = (
+    "https://www.federalregister.gov/api/v1/documents.json"
+    "?conditions%5Bterm%5D=cryptocurrency&order=newest&per_page=20"
+)
 COINTELEGRAPH_FEED = "https://cointelegraph.com/rss"
 COINDESK_FEED = "https://www.coindesk.com/arc/outboundfeeds/rss/"
 
@@ -62,9 +66,12 @@ class NewsSourceRegistryTests(unittest.TestCase):
     def test_ingestion_uses_only_the_approved_sec_feed(self, mock_datetime, mock_parse):
         mock_datetime.now.return_value = datetime(2026, 11, 24, tzinfo=UTC)
         with patch.dict("os.environ", {"NEWS_FEED_URLS": COINTELEGRAPH_FEED}):
-            self.assertEqual(_feed_urls(), [SEC_FEED])
+            self.assertEqual(_feed_urls(), [SEC_FEED, FEDERAL_REGISTER_FEED])
             load_news_items()
-        mock_parse.assert_called_once_with(SEC_FEED)
+        self.assertEqual(
+            [call.args[0] for call in mock_parse.call_args_list],
+            [SEC_FEED, FEDERAL_REGISTER_FEED],
+        )
 
     @patch("src.data.news.ingestion.time.monotonic", side_effect=[0, 1, 1, 3601, 3602])
     @patch("src.data.news.ingestion._parse_feed", return_value=[])

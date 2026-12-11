@@ -146,6 +146,8 @@ export const deleteStrategy = thunk(
   },
 );
 
+const MAX_VERSION_PAGES = 200;
+
 export const fetchVersions = thunk(
   "paper/fetchVersions",
   async (api, strategyId: string) => {
@@ -153,15 +155,19 @@ export const fetchVersions = thunk(
     // version, so follow cursors to the end instead of trusting page one.
     const items: PaperStrategyVersionDto[] = [];
     let cursor: string | undefined;
-    for (;;) {
+    for (let page = 0; page < MAX_VERSION_PAGES; page += 1) {
       const result = await withToken(api, (token, signal) =>
         listVersionsRequest(token, strategyId, { limit: 100, cursor }, signal),
       );
       items.push(...result.items);
-      if (result.nextCursor === null) break;
+      if (result.nextCursor === null) return { strategyId, items };
       cursor = result.nextCursor;
     }
-    return { strategyId, items };
+    throw new HttpApiError(
+      500,
+      "Version history is too large to load completely.",
+      "version_history_too_large",
+    );
   },
 );
 

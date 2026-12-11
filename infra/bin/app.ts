@@ -19,6 +19,9 @@ const network = buildNetwork(stack);
 const data = buildData(stack, network);
 const api = buildApi(stack, network, data, {
   webOrigin: process.env["WEB_ORIGIN"] ?? "https://example.com",
+  ...(process.env["API_CERTIFICATE_ARN"] === undefined
+    ? {}
+    : { certificateArn: process.env["API_CERTIFICATE_ARN"] }),
 });
 const jobs = buildNewsJob(stack, network, data, api.cluster);
 buildObservability(stack, api, data, jobs);
