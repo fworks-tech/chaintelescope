@@ -20,6 +20,7 @@ import type {
   ServerStateCookieOptions,
 } from "@hapi/hapi";
 import { AuthRepo } from "../db/repos/auth.js";
+import { clientAddress } from "../plugins/rate-limit.js";
 import { AuthSession } from "./session.js";
 import { tokenStrategy } from "./strategy.js";
 
@@ -92,7 +93,7 @@ export const authPlugin: Plugin<AuthPluginOptions> = {
         const issued = await session.login({
           email,
           password,
-          ip: request.info.remoteAddress,
+          ip: clientAddress(request),
         });
         return issue(h, issued, cookie);
       },

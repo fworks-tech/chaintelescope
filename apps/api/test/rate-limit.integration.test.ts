@@ -4,10 +4,13 @@
  */
 
 import { randomUUID } from "node:crypto";
-import type { Server } from "@hapi/hapi";
+import type { Request, Server } from "@hapi/hapi";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { signAccessToken } from "../src/auth/tokens.js";
-import { TokenBucketLimiter } from "../src/plugins/rate-limit.js";
+import {
+  TokenBucketLimiter,
+  clientAddress,
+} from "../src/plugins/rate-limit.js";
 import { migrate } from "../src/db/migrate.js";
 import { makeDb } from "./helpers/db.js";
 
@@ -39,6 +42,32 @@ describe("token bucket", () => {
 
     now = 1_000;
     expect((await limiter.tryConsume("ip")).allowed).toBe(true);
+  });
+
+  test("clientAddress resolves the forwarded client over the proxy peer", () => {
+    const fake = (
+      headers: Record<string, string>,
+      remoteAddress = "10.0.31.89",
+    ) =>
+      ({ headers, info: { remoteAddress } }) as unknown as Request;
+
+    // Sem XFF (dev local, testes): vale o peer do socket.
+    expect(clientAddress(fake({}))).toBe("10.0.31.89");
+    // XFF de uma entrada: acesso direto pelo ALB.
+    expect(clientAddress(fake({ "x-forwarded-for": "203.0.113.7" }))).toBe(
+      "203.0.113.7",
+    );
+    // Cadeia Vercel → ALB: a primeira entrada é o cliente original.
+    expect(
+      clientAddress(
+        fake({ "x-forwarded-for": "203.0.113.7, 10.0.0.9, 10.0.1.9" }),
+      ),
+    ).toBe("203.0.113.7");
+    // Entradas vazias são ignoradas; XFF só com espaços cai no peer.
+    expect(
+      clientAddress(fake({ "x-forwarded-for": " , 203.0.113.8" })),
+    ).toBe("203.0.113.8");
+    expect(clientAddress(fake({ "x-forwarded-for": "  " }))).toBe("10.0.31.89");
   });
 });
 
@@ -141,5 +170,18 @@ describe.skipIf(!DATABASE_URL)("rate limit routes", () => {
     expect((blocked.result as { error: { code: string } }).error.code).toBe(
       "rate_limited",
     );
+  });
+
+  test("public /api/price-trend keys by forwarded client behind a proxy peer", async () => {
+    // Mesmo remoteAddress (peer do ALB) com XFF rotacionando: cada cliente
+    // no seu próprio balde, então passar da capacidade global não bloqueia.
+    for (let attempt = 21; attempt <= 55; attempt += 1) {
+      const res = await server.inject({
+        url: "/api/price-trend?source=mock&asset=BTC&window=30D&days=30",
+        remoteAddress: "10.0.31.89",
+        headers: { "x-forwarded-for": `203.0.114.${attempt}` },
+      });
+      expect(res.statusCode).toBe(200);
+    }
   });
 });

@@ -114,12 +114,40 @@ function matches(path: string, prefix: string): boolean {
   return path === prefix || path.startsWith(`${prefix}/`);
 }
 
+/**
+ * Endereço do cliente para chaves de limite por IP.
+ *
+ * Atrás do ALB (e dos rewrites do Vercel) o peer do socket é o nó do proxy,
+ * compartilhado por todos os clientes; usar `remoteAddress` colocaria todo
+ * mundo no mesmo balde. Os proxies anexam o IP real em `X-Forwarded-For` —
+ * a primeira entrada não vazia da cadeia é o cliente original no caminho
+ * web (Vercel) e a única entrada no acesso direto ao ALB.
+ *
+ * shortcut: confiar na primeira entrada do XFF; um cliente não-navegador
+ * falando direto com o ALB pode rotacionar o cabeçalho para trocar de balde.
+ * O throttle de login mantém a chave por e-mail como trava independente.
+ */
+export function clientAddress(request: Request): string {
+  const forwarded: unknown = request.headers["x-forwarded-for"];
+  const raw =
+    typeof forwarded === "string"
+      ? forwarded
+      : Array.isArray(forwarded)
+        ? forwarded.join(",")
+        : undefined;
+  const first = raw
+    ?.split(",")
+    .map((entry) => entry.trim())
+    .find((entry) => entry.length > 0);
+  return first ?? request.info.remoteAddress;
+}
+
 function requestKey(request: Request): string {
   const credentials = request.auth.credentials as
     { user?: unknown } | null | undefined;
   return typeof credentials?.user === "string"
     ? `user:${credentials.user}`
-    : `ip:${request.info.remoteAddress}`;
+    : `ip:${clientAddress(request)}`;
 }
 
 export function rateLimitPlugin(options: RateLimitOptions = {}): Plugin<void> {
