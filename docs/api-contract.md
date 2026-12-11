@@ -42,7 +42,10 @@ CI (`build` job) runs the generator after `pnpm -r build` and fails on `git diff
 | `DELETE /scans/{id}`         | 401       | 403  | 204   | —               | 404              | —        |
 | `POST /newsletter/subscribe` | 201       | 201  | —     | 422             | —                | 409      |
 | `GET /api/price-trend`       | 200       | 200  | —     | 422             | —                | —        |
+| `GET /api/news`              | 200       | 200  | 200   | 422             | —                | —        |
 | `GET /api/snapshot`          | 503       | 503  | —     | —               | —                | —        |
+
+`GET /api/news` serves only rights-approved sources (`packages/shared/src/news-sources.ts`). The `watchlist` query filters by title substring / lowercase tag; when nothing matches, it falls back to the latest items of every approved source (mirrors the Python `_filter_by_watchlist`), so a non-empty result does not guarantee a watchlist match. An empty table is a valid `200 []`.
 
 Every `429` from the token bucket (`#121`) is outside this matrix; it is covered by `test/rate-limit.integration.test.ts` with a frozen clock. The bucket has four rules: `/scans` 30/min, `/api` 30/min (this also gates `price-trend`/`snapshot`), `/auth/login` 5/min, other `/auth/*` 10/min. Every error body follows `{ error: { code, message, requestId }, details? }` from `#118`.
 
@@ -54,7 +57,6 @@ This is separate from the Node route above, which still returns `503 snapshot_no
 
 ## Not registered
 
-- `GET /api/news` — the ingest exists but has no scheduler (#109), and the Node schema lacks the Python response's `source`/`tags`.
 - `GET /api/newsletter/subscriptions` — the Python version lists every subscriber e-mail; not exposed.
 
 ## Registered but blocked

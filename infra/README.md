@@ -66,7 +66,15 @@ pnpm --filter @chaintelescope/infra exec cdk synth --strict
    Python web runtime that serves `/api/news` or the dashboard. Verify those
    endpoints hide denied sources and that no new denied-source rows appear in
    `news_items`. Only then re-enable the rule.
-4. `WEB_ORIGIN=https://<vercel-web-url> cdk deploy --strict` (diff first)
+4. `WEB_ORIGIN=https://<vercel-web-url> cdk deploy --strict` (diff first).
+   Production also terminates HTTPS so credential-bearing rewrites never run
+   cleartext: request an ACM cert (DNS validation) for
+   `api.chaintelescope.flabs.tech`, add the validation CNAME and the
+   `api.chaintelescope` CNAME → ALB DNS record in Vercel DNS (`vercel dns add`),
+   wait for `ISSUED`, then deploy with
+   `API_CERTIFICATE_ARN=arn:aws:acm:... WEB_ORIGIN="https://chaintelescope.flabs.tech,https://<vercel-web-url>"`.
+   Unset `API_CERTIFICATE_ARN` keeps the HTTP-only baseline. The matching
+   `apps/web/vercel.json` rewrites must point at the HTTPS hostname.
 5. Subscribe to alarms: `aws sns subscribe --topic-arn <Alarms ARN>
    --protocol email --notification-endpoint you@example.com`
 6. Migrations run as ECS one-off tasks — RDS sits in isolated subnets, so no
