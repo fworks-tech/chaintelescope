@@ -60,7 +60,9 @@ export const NEWS_SOURCES: readonly NewsSourceDefinition[] = [
     termsUrl: "https://www.federalregister.gov/developers/documentation/api/v1",
     licenseUrl: "https://www.govinfo.gov/about/policies#copyright",
     reviewedAt: REVIEWED_AT,
-    reviewExpiresAt: REVIEW_EXPIRES_AT,
+    // Staggered two weeks ahead of SEC so both approved sources never lapse
+    // on the same day; renewals stay inside the 90-day review window.
+    reviewExpiresAt: "2027-02-08",
     pollIntervalMinutes: 360,
     allowedImageHosts: [],
   },

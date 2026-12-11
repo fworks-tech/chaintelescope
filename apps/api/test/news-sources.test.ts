@@ -19,8 +19,13 @@ describe("approvedNewsSourceFeedUrls", () => {
   });
 
   it("includes a source through the day before expiry", () => {
+    // Federal Register lapses 2027-02-08 (staggered ahead of SEC), so only
+    // SEC remains on the day before its own expiry.
     expect(
       approvedNewsSourceFeedUrls(new Date("2027-02-21T23:59:59.000Z")),
+    ).toEqual([SEC_FEED]);
+    expect(
+      approvedNewsSourceFeedUrls(new Date("2027-02-07T23:59:59.000Z")),
     ).toEqual([SEC_FEED, FEDERAL_REGISTER_FEED]);
   });
 });
