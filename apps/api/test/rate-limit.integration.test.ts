@@ -53,14 +53,20 @@ describe("token bucket", () => {
 
     // Sem XFF (dev local, testes): vale o peer do socket.
     expect(clientAddress(fake({}))).toBe("10.0.31.89");
-    // XFF de uma entrada: acesso direto pelo ALB.
+    // XFF de uma entrada: acesso direto pelo ALB (o anexo é o cliente).
     expect(clientAddress(fake({ "x-forwarded-for": "203.0.113.7" }))).toBe(
       "203.0.113.7",
     );
-    // Cadeia Vercel → ALB: a primeira entrada é o cliente original.
+    // Caminho web: o ALB anexa o egresso do Vercel por último (pulado) e o
+    // Vercel anexa o cliente logo antes dele.
+    expect(
+      clientAddress(fake({ "x-forwarded-for": "203.0.113.7, 10.0.0.9" })),
+    ).toBe("203.0.113.7");
+    // Entrada forjada à esquerda do segmento confiável é ignorada: só vale
+    // o anexo do Vercel, não a alegação que chegou antes dele.
     expect(
       clientAddress(
-        fake({ "x-forwarded-for": "203.0.113.7, 10.0.0.9, 10.0.1.9" }),
+        fake({ "x-forwarded-for": "198.51.100.1, 203.0.113.7, 10.0.0.9" }),
       ),
     ).toBe("203.0.113.7");
     // Entradas vazias são ignoradas; XFF só com espaços cai no peer.
@@ -68,6 +74,10 @@ describe("token bucket", () => {
       clientAddress(fake({ "x-forwarded-for": " , 203.0.113.8" })),
     ).toBe("203.0.113.8");
     expect(clientAddress(fake({ "x-forwarded-for": "  " }))).toBe("10.0.31.89");
+    // trustedProxyHops=0 confia só no anexo do ALB (peer imediato dele).
+    expect(
+      clientAddress(fake({ "x-forwarded-for": "203.0.113.7, 10.0.0.9" }), 0),
+    ).toBe("10.0.0.9");
   });
 });
 
