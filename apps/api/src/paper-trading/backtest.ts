@@ -562,7 +562,14 @@ export function runPaperBacktest(
             continue;
           const tp = gridLines[lot.gridIndex + 1]!;
           if (limitFillPrice("sell", tp, candle) !== null) {
-            sellLimitLot(asset, lot, tp, timestamp, `grid:${lot.gridIndex}`);
+            // Seed e rung podem coexistir no mesmo índice (seed-first): a
+            // saída deriva do lote de origem para a chave de replay não
+            // colidir (quantidades diferentes no mesmo candle).
+            const label =
+              lot.label === "grid-seed"
+                ? `grid-seed:${lot.gridIndex}`
+                : `grid:${lot.gridIndex}`;
+            sellLimitLot(asset, lot, tp, timestamp, label);
           }
         }
         for (let i = 0; i < gridLines.length - 1; i += 1) {

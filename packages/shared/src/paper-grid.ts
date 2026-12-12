@@ -5,9 +5,20 @@
  * @module shared/paper-grid
  */
 
-/** Arredonda para baixo em 8 casas: preço/quantidade limit na fronteira. */
+/**
+ * Arredonda para baixo em 8 casas: preço/quantidade limit na fronteira.
+ * Deslocamento decimal via notação científica: `value * 1e8` em float não é
+ * idempotente (0.29 * 1e8 = 28999999.999…), o que derrubava preços que já
+ * estavam em 8 casas; `"0.29e8"` faz parse exato para 29000000.
+ */
 export function quantizeDown(value: number): number {
-  return Math.floor(value * 1e8) / 1e8;
+  if (!Number.isFinite(value)) return value;
+  const shifted = Number(`${value}e8`);
+  if (Number.isFinite(shifted)) return Math.floor(shifted) / 1e8;
+  // value em notação exponencial (ex.: 1e-9): soma o expoente antes de parsear.
+  const [mantissa, exponent] = String(value).split("e");
+  const shiftedExp = Number(`${mantissa}e${Number(exponent ?? 0) + 8}`);
+  return Math.floor(shiftedExp) / 1e8;
 }
 
 /**
@@ -24,11 +35,19 @@ export function calcGridLines(
   if (levels < 2) throw new Error("grid needs at least 2 levels");
   const lines: number[] = [];
   for (let i = 0; i < levels; i += 1) {
-    const price =
-      spacingType === "geometric"
-        ? lowerPrice * Math.pow(upperPrice / lowerPrice, i / (levels - 1))
-        : lowerPrice + ((upperPrice - lowerPrice) / (levels - 1)) * i;
-    lines.push(quantizeDown(price));
+    // Endpoints são os bounds configurados, quantizados direto: interpolar
+    // até eles acumula erro de float (ex.: 30 viraria 29.99999999).
+    if (i === 0) {
+      lines.push(quantizeDown(lowerPrice));
+    } else if (i === levels - 1) {
+      lines.push(quantizeDown(upperPrice));
+    } else {
+      const price =
+        spacingType === "geometric"
+          ? lowerPrice * Math.pow(upperPrice / lowerPrice, i / (levels - 1))
+          : lowerPrice + ((upperPrice - lowerPrice) / (levels - 1)) * i;
+      lines.push(quantizeDown(price));
+    }
   }
   return lines;
 }

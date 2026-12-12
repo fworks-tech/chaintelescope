@@ -536,7 +536,13 @@ export const paperPlugin: Plugin<PaperRouteOptions> = {
             { path: "definition", type: "definition_too_large" },
           ]);
         }
-        const errors = validatePaperStrategyDefinition(payload.definition);
+        // Normaliza antes de validar: o que é persistido é o que foi validado
+        // (kind carimbado muda a validação de TP/SL de legado para explícito).
+        const normalizedDefinition = {
+          ...payload.definition,
+          kind: payload.definition.kind ?? "signal",
+        };
+        const errors = validatePaperStrategyDefinition(normalizedDefinition);
         if (errors.length > 0) {
           throw new ValidationError(
             "Strategy definition validation failed",
@@ -550,10 +556,7 @@ export const paperPlugin: Plugin<PaperRouteOptions> = {
           // Fronteira legado/novo (ADR-0015): versão salva a partir de agora
           // sempre sai com `kind` explícito; ausência dele nas linhas antigas
           // significa semântica pré-TP/SL no validator e no engine.
-          definition: {
-            ...payload.definition,
-            kind: payload.definition.kind ?? "signal",
-          },
+          definition: normalizedDefinition,
           indicatorSetVersion: INDICATOR_SET_VERSION,
         });
         if (version === undefined) {

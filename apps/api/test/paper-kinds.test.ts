@@ -6,6 +6,7 @@ import type {
 import { validatePaperStrategyDefinition } from "@chaintelescope/shared";
 import {
   calcGridLines,
+  quantizeDown,
   runPaperBacktest,
 } from "../src/paper-trading/backtest.js";
 
@@ -340,6 +341,59 @@ describe("fases por timestamp", () => {
     const buy = r.orders.find((o) => o.level === "grid:0")!;
     expect(buy.limitPrice).toBe(0.29);
     expect(r.fills.find((f) => f.orderId === buy.id)?.price).toBe(0.29);
+  });
+});
+
+describe("quantização decimal", () => {
+  it("preserva 8 casas e endpoints configurados", () => {
+    expect(quantizeDown(0.29)).toBe(0.29);
+    expect(quantizeDown(0.290000001)).toBe(0.29);
+    expect(quantizeDown(1e-9)).toBe(0);
+    const lines = calcGridLines(10, 30, 78);
+    expect(lines[0]).toBe(10);
+    expect(lines.at(-1)).toBe(30);
+  });
+
+  it("GRID com lowerPrice 0.29 toca candle com low 0.29", () => {
+    const def: PaperStrategyDefinition = {
+      assets: ["BTC"],
+      interval: "1h",
+      indicators: [],
+      entry: entryAlways,
+      exit: exitNever,
+      kind: "grid",
+      lowerPrice: 0.29,
+      upperPrice: 0.31,
+      gridLevels: 2,
+      spacingType: "arithmetic",
+      orderSizeUsdt: 29,
+      initialPosition: "flat",
+    };
+    const r = run(def, [c(0, 0.3, 0.3, 0.29, 0.3)]);
+    expect(r.orders.map((o) => o.level)).toContain("grid:0");
+  });
+
+  it("seed e rung do mesmo índice vendem com rótulos distintos", () => {
+    const def: PaperStrategyDefinition = {
+      assets: ["BTC"],
+      interval: "1h",
+      indicators: [],
+      entry: entryAlways,
+      exit: exitNever,
+      kind: "grid",
+      lowerPrice: 90,
+      upperPrice: 100,
+      gridLevels: 2,
+      spacingType: "arithmetic",
+      orderSizeUsdt: 90,
+      initialPosition: "market_buy",
+    };
+    const r = run(def, [c(0, 95, 95, 89, 90), c(1, 100, 100, 100, 100)]);
+    const sellLevels = r.orders
+      .filter((o) => o.side === "sell")
+      .map((o) => o.level)
+      .sort();
+    expect(sellLevels).toEqual(["grid-seed:0", "grid:0"]);
   });
 });
 
