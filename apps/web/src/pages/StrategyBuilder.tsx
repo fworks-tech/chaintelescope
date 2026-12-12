@@ -53,6 +53,41 @@ const INTERVAL_MS: Record<PaperCandleInterval, number> = {
 };
 const MAX_CANDLES = 720;
 
+type SafetyOrder = { priceDeviationPct: number; sizeMultiplier: number };
+
+function formatSafetyOrders(
+  orders: readonly SafetyOrder[] | undefined,
+): string {
+  return (orders ?? [])
+    .map((s) => `${s.priceDeviationPct}:${s.sizeMultiplier}`)
+    .join(",");
+}
+
+/** Parseia segmentos válidos; `invalid` marca segmento não-vazio malformado. */
+function parseSafetyDraft(text: string): {
+  orders: SafetyOrder[];
+  invalid: boolean;
+} {
+  const orders: SafetyOrder[] = [];
+  let invalid = false;
+  for (const part of text.split(",").map((p) => p.trim())) {
+    if (part === "") continue;
+    const [d, m] = part.split(":");
+    const priceDeviationPct = Number(d);
+    const sizeMultiplier = Number(m);
+    if (
+      Number.isFinite(priceDeviationPct) &&
+      Number.isFinite(sizeMultiplier) &&
+      m !== undefined
+    ) {
+      orders.push({ priceDeviationPct, sizeMultiplier });
+    } else {
+      invalid = true;
+    }
+  }
+  return { orders, invalid };
+}
+
 function toLocalInput(date: Date): string {
   const pad = (n: number) => String(n).padStart(2, "0");
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
@@ -72,6 +107,8 @@ export default function StrategyBuilder(): JSX.Element {
   const [definition, setDefinition] = useState<PaperStrategyDefinition | null>(
     null,
   );
+  const [safetyDraft, setSafetyDraft] = useState("");
+  const [safetyDraftInvalid, setSafetyDraftInvalid] = useState(false);
   const [currentVersion, setCurrentVersion] =
     useState<PaperStrategyVersionDto | null>(null);
   const [loadError, setLoadError] = useState<ApiError | null>(null);
@@ -120,7 +157,22 @@ export default function StrategyBuilder(): JSX.Element {
         if (!alive) return;
         const latest = items.at(-1);
         setCurrentVersion(latest ?? null);
-        setDefinition(latest?.definition ?? defaultDefinition());
+        // Versões mínimas DCA/GRID podem omitir indicators/entry/exit (o
+        // validator aceita); preencher defaults para os editors não quebrarem.
+        const fallback = defaultDefinition();
+        const loaded = latest?.definition;
+        setDefinition(
+          loaded
+            ? {
+                ...loaded,
+                indicators: loaded.indicators ?? [],
+                entry: loaded.entry ?? fallback.entry,
+                exit: loaded.exit ?? fallback.exit,
+              }
+            : fallback,
+        );
+        setSafetyDraft(formatSafetyOrders(loaded?.safetyOrders));
+        setSafetyDraftInvalid(false);
       })
       .catch((err: unknown) => {
         if (alive && !isAbortError(err)) setLoadError(err as ApiError);
@@ -185,6 +237,13 @@ export default function StrategyBuilder(): JSX.Element {
 
   const saveVersion = async () => {
     setActionError(null);
+    if (definition.kind === "dca" && parseSafetyDraft(safetyDraft).invalid) {
+      setSafetyDraftInvalid(true);
+      setActionError(
+        "Safety orders: check the deviation%:multiplier list before saving.",
+      );
+      return;
+    }
     try {
       const saved = await dispatch(
         createVersion({ strategyId, definition }),
@@ -330,6 +389,8 @@ export default function StrategyBuilder(): JSX.Element {
                   assets: definition.assets,
                   interval: definition.interval,
                 });
+                setSafetyDraft(formatSafetyOrders(base.safetyOrders));
+                setSafetyDraftInvalid(false);
               }}
               size="small"
               sx={{ maxWidth: 220 }}
@@ -378,26 +439,34 @@ export default function StrategyBuilder(): JSX.Element {
                       label="Safety orders (deviation%:multiplier, comma-sep)"
                       size="small"
                       sx={{ minWidth: 320 }}
-                      value={(definition.safetyOrders ?? [])
-                        .map(
-                          (s) => `${s.priceDeviationPct}:${s.sizeMultiplier}`,
-                        )
-                        .join(",")}
+                      value={safetyDraft}
+                      error={safetyDraftInvalid}
+                      helperText={
+                        safetyDraftInvalid
+                          ? "Some entries are not deviation%:multiplier"
+                          : undefined
+                      }
                       onChange={(e) => {
-                        const safetyOrders = e.target.value
-                          .split(",")
-                          .map((part) => part.trim())
-                          .filter(Boolean)
-                          .flatMap((part) => {
-                            const [d, m] = part.split(":");
-                            const priceDeviationPct = Number(d);
-                            const sizeMultiplier = Number(m);
-                            return Number.isFinite(priceDeviationPct) &&
-                              Number.isFinite(sizeMultiplier)
-                              ? [{ priceDeviationPct, sizeMultiplier }]
-                              : [];
+                        // Rascunho local: texto incompleto (ex.: vírgula no
+                        // fim) fica visível; segmentos válidos já vão para a
+                        // definição para o Save não perder o que foi digitado.
+                        setSafetyDraft(e.target.value);
+                        const parsed = parseSafetyDraft(e.target.value);
+                        setSafetyDraftInvalid(parsed.invalid);
+                        setDefinition({
+                          ...definition,
+                          safetyOrders: parsed.orders,
+                        });
+                      }}
+                      onBlur={() => {
+                        const parsed = parseSafetyDraft(safetyDraft);
+                        setSafetyDraftInvalid(parsed.invalid);
+                        if (!parsed.invalid) {
+                          setDefinition({
+                            ...definition,
+                            safetyOrders: parsed.orders,
                           });
-                        setDefinition({ ...definition, safetyOrders });
+                        }
                       }}
                     />
                   )}

@@ -40,6 +40,7 @@ export function defaultDefinition(): PaperStrategyDefinition {
   const sma = { kind: "indicator", id: "sma", output: "value" } as const;
   const close = { kind: "price", field: PAPER_PRICE_FIELDS[3]! } as const;
   return {
+    kind: "signal",
     assets: ["BTC"],
     interval: "1h",
     indicators: [{ id: "sma", type: "SMA", params: { period: 20 } }],
