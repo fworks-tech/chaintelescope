@@ -161,13 +161,32 @@ export default function StrategyBuilder(): JSX.Element {
         // validator aceita); preencher defaults para os editors não quebrarem.
         const fallback = defaultDefinition();
         const loaded = latest?.definition;
+        // Normalização editor-safe: DCA sem entry continua incondicional
+        // (grupo vazio, nunca a crossover do signal) e valores não-grupo que
+        // o validator aceita para kinds que os ignoram viram grupo vazio.
+        const validGroup = (value: unknown): boolean =>
+          typeof value === "object" &&
+          value !== null &&
+          Array.isArray((value as { conditions?: unknown }).conditions);
+        const emptyGroup = { op: "and", conditions: [] } as const;
+        const loadedKind = loaded?.kind ?? "signal";
         setDefinition(
           loaded
             ? {
                 ...loaded,
-                indicators: loaded.indicators ?? [],
-                entry: loaded.entry ?? fallback.entry,
-                exit: loaded.exit ?? fallback.exit,
+                indicators: Array.isArray(loaded.indicators)
+                  ? loaded.indicators
+                  : [],
+                entry: validGroup(loaded.entry)
+                  ? loaded.entry
+                  : loadedKind === "signal"
+                    ? fallback.entry
+                    : emptyGroup,
+                exit: validGroup(loaded.exit)
+                  ? loaded.exit
+                  : loadedKind === "signal"
+                    ? fallback.exit
+                    : emptyGroup,
               }
             : fallback,
         );
@@ -523,19 +542,23 @@ export default function StrategyBuilder(): JSX.Element {
               }
             />
 
-            <RuleGroupEditor
-              title="Entry rules"
-              group={definition.entry}
-              indicators={definition.indicators}
-              onChange={(entry) => setDefinition({ ...definition, entry })}
-            />
+            {(definition.kind ?? "signal") !== "grid" && (
+              <RuleGroupEditor
+                title="Entry rules"
+                group={definition.entry}
+                indicators={definition.indicators}
+                onChange={(entry) => setDefinition({ ...definition, entry })}
+              />
+            )}
 
-            <RuleGroupEditor
-              title="Exit rules"
-              group={definition.exit}
-              indicators={definition.indicators}
-              onChange={(exit) => setDefinition({ ...definition, exit })}
-            />
+            {(definition.kind ?? "signal") === "signal" && (
+              <RuleGroupEditor
+                title="Exit rules"
+                group={definition.exit}
+                indicators={definition.indicators}
+                onChange={(exit) => setDefinition({ ...definition, exit })}
+              />
+            )}
 
             {errors.length > 0 ? (
               <Alert severity="error">
