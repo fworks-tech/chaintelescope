@@ -30,6 +30,8 @@ import RuleGroupEditor from "../components/RuleGroupEditor.tsx";
 import {
   PAPER_ASSET_CANDIDATES,
   defaultDefinition,
+  defaultDcaDefinition,
+  defaultGridDefinition,
   formatApiError,
   formatTimestamp,
   isAbortError,
@@ -308,6 +310,142 @@ export default function StrategyBuilder(): JSX.Element {
               <MenuItem value="1h">1 hour</MenuItem>
               <MenuItem value="1d">1 day</MenuItem>
             </TextField>
+
+            <TextField
+              select
+              label="Strategy kind"
+              value={definition.kind ?? "signal"}
+              onChange={(e) => {
+                const kind = e.target.value as PaperStrategyDefinition["kind"];
+                const base =
+                  kind === "dca"
+                    ? defaultDcaDefinition()
+                    : kind === "grid"
+                      ? defaultGridDefinition()
+                      : defaultDefinition();
+                setDefinition({
+                  ...definition,
+                  ...base,
+                  kind,
+                  assets: definition.assets,
+                  interval: definition.interval,
+                });
+              }}
+              size="small"
+              sx={{ maxWidth: 220 }}
+            >
+              <MenuItem value="signal">Signal rules (+ TP/SL)</MenuItem>
+              <MenuItem value="dca">DCA (base + safety orders)</MenuItem>
+              <MenuItem value="grid">GRID (range ladder)</MenuItem>
+            </TextField>
+
+            {(() => {
+              const num = (
+                label: string,
+                key:
+                  | "takeProfitPct"
+                  | "stopLossPct"
+                  | "baseOrderUsdt"
+                  | "lowerPrice"
+                  | "upperPrice"
+                  | "gridLevels"
+                  | "orderSizeUsdt",
+              ) => (
+                <TextField
+                  key={label}
+                  label={label}
+                  type="number"
+                  size="small"
+                  sx={{ maxWidth: 200 }}
+                  value={definition[key] ?? ""}
+                  onChange={(e) => {
+                    const v =
+                      e.target.value === ""
+                        ? undefined
+                        : Number(e.target.value);
+                    setDefinition({ ...definition, [key]: v });
+                  }}
+                />
+              );
+              const kind = definition.kind ?? "signal";
+              return (
+                <Stack direction="row" spacing={1.5} sx={{ flexWrap: "wrap" }}>
+                  {kind !== "grid" && num("Take profit %", "takeProfitPct")}
+                  {num("Stop loss %", "stopLossPct")}
+                  {kind === "dca" && num("Base order USDT", "baseOrderUsdt")}
+                  {kind === "dca" && (
+                    <TextField
+                      label="Safety orders (deviation%:multiplier, comma-sep)"
+                      size="small"
+                      sx={{ minWidth: 320 }}
+                      value={(definition.safetyOrders ?? [])
+                        .map(
+                          (s) => `${s.priceDeviationPct}:${s.sizeMultiplier}`,
+                        )
+                        .join(",")}
+                      onChange={(e) => {
+                        const safetyOrders = e.target.value
+                          .split(",")
+                          .map((part) => part.trim())
+                          .filter(Boolean)
+                          .flatMap((part) => {
+                            const [d, m] = part.split(":");
+                            const priceDeviationPct = Number(d);
+                            const sizeMultiplier = Number(m);
+                            return Number.isFinite(priceDeviationPct) &&
+                              Number.isFinite(sizeMultiplier)
+                              ? [{ priceDeviationPct, sizeMultiplier }]
+                              : [];
+                          });
+                        setDefinition({ ...definition, safetyOrders });
+                      }}
+                    />
+                  )}
+                  {kind === "grid" && num("Lower price", "lowerPrice")}
+                  {kind === "grid" && num("Upper price", "upperPrice")}
+                  {kind === "grid" && num("Grid levels", "gridLevels")}
+                  {kind === "grid" && num("Order size USDT", "orderSizeUsdt")}
+                  {kind === "grid" && (
+                    <TextField
+                      select
+                      label="Spacing"
+                      size="small"
+                      sx={{ maxWidth: 180 }}
+                      value={definition.spacingType ?? "arithmetic"}
+                      onChange={(e) =>
+                        setDefinition({
+                          ...definition,
+                          spacingType: e.target.value as
+                            "arithmetic" | "geometric",
+                        })
+                      }
+                    >
+                      <MenuItem value="arithmetic">Arithmetic</MenuItem>
+                      <MenuItem value="geometric">Geometric</MenuItem>
+                    </TextField>
+                  )}
+                  {kind === "grid" && (
+                    <TextField
+                      select
+                      label="Initial position"
+                      size="small"
+                      sx={{ maxWidth: 180 }}
+                      value={definition.initialPosition ?? "flat"}
+                      onChange={(e) =>
+                        setDefinition({
+                          ...definition,
+                          initialPosition: e.target.value as
+                            "flat" | "market_buy",
+                        })
+                      }
+                    >
+                      <MenuItem value="flat">Flat</MenuItem>
+                      <MenuItem value="market_buy">Market buy</MenuItem>
+                    </TextField>
+                  )}
+                </Stack>
+              );
+            })()}
 
             <IndicatorEditor
               indicators={definition.indicators}

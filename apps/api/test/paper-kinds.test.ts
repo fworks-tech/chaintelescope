@@ -1,0 +1,192 @@
+import { describe, expect, it } from "vitest";
+import type {
+  PaperCandle,
+  PaperStrategyDefinition,
+} from "@chaintelescope/shared";
+import { validatePaperStrategyDefinition } from "@chaintelescope/shared";
+import {
+  calcGridLines,
+  runPaperBacktest,
+} from "../src/paper-trading/backtest.js";
+
+const HOUR = 3_600_000;
+const START = Date.UTC(2026, 0, 1);
+const ts = (i: number): string => new Date(START + i * HOUR).toISOString();
+const c = (
+  i: number,
+  open: number,
+  high: number,
+  low: number,
+  close: number,
+): PaperCandle => ({ timestamp: ts(i), open, high, low, close, volume: 1 });
+
+const entryAlways = {
+  op: "and",
+  conditions: [
+    {
+      left: { kind: "price", field: "close" },
+      op: "gt",
+      right: { kind: "constant", value: 0 },
+    },
+  ],
+} as const;
+const exitNever = {
+  op: "and",
+  conditions: [
+    {
+      left: { kind: "price", field: "close" },
+      op: "lt",
+      right: { kind: "constant", value: 0 },
+    },
+  ],
+} as const;
+
+function run(
+  definition: PaperStrategyDefinition,
+  candles: readonly PaperCandle[],
+) {
+  return runPaperBacktest({
+    definition,
+    series: [{ asset: "BTC", interval: "1h", candles, gaps: [], stale: false }],
+    config: { startingBalance: 1000, feeBps: 0, slippageBps: 0 },
+  });
+}
+
+const signal: PaperStrategyDefinition = {
+  assets: ["BTC"],
+  interval: "1h",
+  indicators: [],
+  entry: entryAlways,
+  exit: exitNever,
+  kind: "signal",
+  takeProfitPct: 10,
+  stopLossPct: 10,
+};
+
+describe("TP/SL no signal", () => {
+  it("take-profit toca no candle e executa no próximo open", () => {
+    const r = run(signal, [
+      c(0, 100, 100, 100, 100),
+      c(1, 100, 100, 100, 100),
+      c(2, 100, 111, 100, 110),
+      c(3, 130, 130, 130, 130),
+    ]);
+    const sell = r.fills.find((f) => f.side === "sell")!;
+    expect(sell.price).toBe(130);
+    expect(sell.quantity).toBe(10);
+    expect(r.orders.find((o) => o.side === "sell")?.level).toBe("tp");
+    expect(r.metrics.tradeCount).toBe(1);
+    expect(r.metrics.winRate).toBe(1);
+  });
+
+  it("stop-loss vence o take-profit no mesmo candle", () => {
+    const r = run(signal, [
+      c(0, 100, 100, 100, 100),
+      c(1, 100, 100, 100, 100),
+      c(2, 100, 115, 85, 100),
+      c(3, 90, 90, 90, 90),
+    ]);
+    expect(r.orders.find((o) => o.side === "sell")?.level).toBe("sl");
+  });
+});
+
+describe("DCA", () => {
+  const dca: PaperStrategyDefinition = {
+    assets: ["BTC"],
+    interval: "1h",
+    indicators: [],
+    entry: entryAlways,
+    exit: exitNever,
+    kind: "dca",
+    baseOrderUsdt: 100,
+    takeProfitPct: 10,
+    stopLossPct: 20,
+    safetyOrders: [{ priceDeviationPct: 10, sizeMultiplier: 2 }],
+  };
+
+  it("safety order limita, TP agregado no VWAP fecha tudo", () => {
+    const r = run(dca, [
+      c(0, 100, 100, 100, 100),
+      c(1, 100, 100, 100, 100),
+      c(2, 100, 100, 89, 89),
+      c(3, 95, 103, 95, 103),
+      c(4, 103, 103, 103, 103),
+    ]);
+    const safety = r.orders.find((o) => o.level === "so:0")!;
+    expect(safety.type).toBe("limit");
+    expect(safety.limitPrice).toBe(90);
+    const sell = r.fills.filter((f) => f.side === "sell");
+    expect(sell).toHaveLength(1);
+    // VWAP = (1*100 + (200/90)*90) / (1 + 200/90) = 300/3.2222 = 93.10; TP=102.41 <= 103
+    expect(sell[0]!.quantity).toBeCloseTo(1 + 200 / 90, 8);
+    expect(r.orders.find((o) => o.side === "sell")?.level).toBe("tp");
+    expect(r.holdings.BTC).toBeUndefined();
+  });
+});
+
+describe("GRID", () => {
+  it("calcGridLines aritmético e geométrico", () => {
+    expect(calcGridLines(90, 110, 3)).toEqual([90, 100, 110]);
+    const g = calcGridLines(100, 121, 3, "geometric");
+    expect(g[0]).toBe(100);
+    expect(g[1]).toBeCloseTo(110, 6);
+    expect(g[2]).toBe(121);
+  });
+
+  const grid: PaperStrategyDefinition = {
+    assets: ["BTC"],
+    interval: "1h",
+    indicators: [],
+    entry: entryAlways,
+    exit: exitNever,
+    kind: "grid",
+    lowerPrice: 90,
+    upperPrice: 110,
+    gridLevels: 3,
+    spacingType: "arithmetic",
+    orderSizeUsdt: 90,
+    initialPosition: "flat",
+  };
+
+  it("compra no toque do rung, vende TP na linha seguinte e rearma", () => {
+    const r = run(grid, [
+      c(0, 115, 115, 115, 115),
+      c(1, 99, 100, 99, 99),
+      c(2, 105, 110, 105, 108),
+      c(3, 95, 96, 94, 95),
+    ]);
+    expect(r.orders.map((o) => `${o.side}:${o.level}:${o.type}`)).toEqual([
+      "buy:grid:1:limit",
+      "sell:grid:1:limit",
+      "buy:grid:1:limit",
+    ]);
+    expect(r.orders[1]?.limitPrice).toBe(110);
+  });
+});
+
+describe("validação dos kinds", () => {
+  it("DCA rejeita SL menor ou igual à maior safety deviation", () => {
+    const errors = validatePaperStrategyDefinition({
+      ...signal,
+      kind: "dca",
+      baseOrderUsdt: 100,
+      takeProfitPct: 10,
+      stopLossPct: 5,
+      safetyOrders: [{ priceDeviationPct: 10, sizeMultiplier: 1 }],
+    });
+    expect(errors.some((e) => e.path === "stopLossPct")).toBe(true);
+  });
+
+  it("GRID rejeita upperPrice <= lowerPrice", () => {
+    const errors = validatePaperStrategyDefinition({
+      ...signal,
+      kind: "grid",
+      lowerPrice: 110,
+      upperPrice: 90,
+      gridLevels: 3,
+      spacingType: "arithmetic",
+      orderSizeUsdt: 10,
+    });
+    expect(errors.some((e) => e.path === "upperPrice")).toBe(true);
+  });
+});

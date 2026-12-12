@@ -132,9 +132,10 @@ export function evaluateSignals(
   };
   const entry: boolean[] = [];
   const exit: boolean[] = [];
+  const empty: PaperRuleGroup = { op: "and", conditions: [] };
   candles.forEach((_, index) => {
-    entry.push(evaluateRuleGroup(definition.entry, context, index));
-    exit.push(evaluateRuleGroup(definition.exit, context, index));
+    entry.push(evaluateRuleGroup(definition.entry ?? empty, context, index));
+    exit.push(evaluateRuleGroup(definition.exit ?? empty, context, index));
   });
   return { entry, exit };
 }

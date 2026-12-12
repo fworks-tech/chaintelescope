@@ -818,6 +818,7 @@ export const paperPlugin: Plugin<PaperRouteOptions> = {
                   type: order.type,
                   asset: order.asset,
                   quantity: fill.quantity,
+                  limitPrice: order.limitPrice ?? null,
                   idempotencyKey: `engine:${order.id}`,
                   decidedCandle: order.decidedCandle,
                 },

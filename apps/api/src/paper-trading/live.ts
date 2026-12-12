@@ -475,7 +475,9 @@ export class PaperLiveRunner {
           type: order.type,
           asset: order.asset,
           quantity: fill.quantity,
-          idempotencyKey: `live:${order.asset}:${order.side}:${order.decidedCandle}`,
+          limitPrice: order.limitPrice ?? null,
+          // Níveis do mesmo candle (GRID/DCA) não podem colidir na chave.
+          idempotencyKey: `live:${order.asset}:${order.side}:${order.decidedCandle}${order.level ? `:${order.level}` : ""}`,
           decidedCandle: order.decidedCandle,
         });
         await txLedger.recordFill(owner, placed.id, {

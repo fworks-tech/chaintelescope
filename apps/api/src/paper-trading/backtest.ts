@@ -37,10 +37,14 @@ export interface PaperBacktestOrder {
   readonly id: string;
   readonly asset: string;
   readonly side: PaperFillSide;
-  readonly type: "market";
+  readonly type: "market" | "limit";
   readonly status: "filled";
   /** Candle cujo fechamento disparou o sinal. */
   readonly decidedCandle: string;
+  /** Preço do limite (só em ordens limit, ex.: GRID/safety orders). */
+  readonly limitPrice?: number;
+  /** Rótulo do nível/lote: base, so:<i>, grid:<i>, grid-seed, tp, sl, exit. */
+  readonly level?: string;
 }
 
 export interface PaperBacktestFill {
@@ -82,15 +86,54 @@ export interface PaperBacktestResult {
   readonly metrics: PaperBacktestMetrics;
 }
 
-interface Position {
-  readonly quantity: number;
+interface Lot {
+  quantity: number;
   /** Custo total pago na compra, incluindo a fee. */
-  readonly cost: number;
+  cost: number;
+  /** Preço de fill da compra (sem taxa): base do VWAP/TP/SL. */
+  entryPrice: number;
+  readonly label: string;
+  /** Índice do rung no GRID; ausente nos demais kinds. */
+  readonly gridIndex?: number | undefined;
 }
 
 interface PendingOrder {
   readonly side: PaperFillSide;
   readonly decidedCandle: string;
+  /** Gasto nomeado (DCA base / GRID seed); ausente = allocation do signal. */
+  readonly spend?: number;
+  readonly label?: string;
+  /** Lotes a vender ao executar (sell-all quando ausente). */
+  readonly lots?: readonly Lot[];
+  readonly gridIndex?: number | undefined;
+}
+
+/** Arredonda para baixo em 8 casas: preço/quantidade limit na fronteira. */
+function quantizeDown(value: number): number {
+  return Math.floor(value * 1e8) / 1e8;
+}
+
+/**
+ * Linhas do GRID (matemática adaptada de `packages/tools/src/grid` do
+ * OpenTrader, Apache-2.0 © bludnic — ver docs/third-party). Aritmético:
+ * passo constante; geométrico: razão constante entre linhas.
+ */
+export function calcGridLines(
+  lowerPrice: number,
+  upperPrice: number,
+  levels: number,
+  spacingType: "arithmetic" | "geometric" = "arithmetic",
+): number[] {
+  if (levels < 2) throw new Error("grid needs at least 2 levels");
+  const lines: number[] = [];
+  for (let i = 0; i < levels; i += 1) {
+    const price =
+      spacingType === "geometric"
+        ? lowerPrice * Math.pow(upperPrice / lowerPrice, i / (levels - 1))
+        : lowerPrice + ((upperPrice - lowerPrice) / (levels - 1)) * i;
+    lines.push(quantizeDown(price));
+  }
+  return lines;
 }
 
 /**
@@ -171,6 +214,36 @@ function validateInput(input: PaperBacktestInput): {
   for (const asset of assets) {
     if (!byAsset.has(asset)) throw new Error(`missing series for ${asset}`);
   }
+  const d = input.definition;
+  const kind = d.kind ?? "signal";
+  const positive = (v: number | undefined): boolean =>
+    v !== undefined && Number.isFinite(v) && v > 0;
+  if (d.takeProfitPct !== undefined && !positive(d.takeProfitPct)) {
+    throw new Error("takeProfitPct must be positive");
+  }
+  if (
+    d.stopLossPct !== undefined &&
+    (!positive(d.stopLossPct) || d.stopLossPct > 100)
+  ) {
+    throw new Error("stopLossPct must be in (0, 100]");
+  }
+  if (
+    kind === "dca" &&
+    (!positive(d.baseOrderUsdt) || !positive(d.takeProfitPct))
+  ) {
+    throw new Error("dca needs positive baseOrderUsdt and takeProfitPct");
+  }
+  if (
+    kind === "grid" &&
+    (!positive(d.lowerPrice) ||
+      !positive(d.upperPrice) ||
+      d.upperPrice! <= d.lowerPrice! ||
+      !positive(d.orderSizeUsdt) ||
+      d.gridLevels === undefined ||
+      d.gridLevels < 2)
+  ) {
+    throw new Error("grid needs a valid price range, levels and orderSizeUsdt");
+  }
   return { assets, byAsset };
 }
 
@@ -216,9 +289,12 @@ export function runPaperBacktest(
     ),
   ].sort();
 
+  const kind = input.definition.kind ?? "signal";
+  const def = input.definition;
+
   let cash = input.config.startingBalance;
-  const positions = new Map<string, Position>();
-  const pending = new Map<string, PendingOrder>();
+  const positions = new Map<string, Lot[]>();
+  const pending = new Map<string, PendingOrder[]>(assets.map((a) => [a, []]));
   const lastClose = new Map<string, number>();
   const orders: PaperBacktestOrder[] = [];
   const fills: PaperBacktestFill[] = [];
@@ -227,13 +303,215 @@ export function runPaperBacktest(
   let winCount = 0;
   let tradeCount = 0;
 
+  const lotsOf = (asset: string): Lot[] => positions.get(asset) ?? [];
+  const aggregate = (
+    lots: readonly Lot[],
+  ): { quantity: number; cost: number; vwap: number } => {
+    const quantity = lots.reduce((s, l) => s + l.quantity, 0);
+    const cost = lots.reduce((s, l) => s + l.cost, 0);
+    const vwap =
+      quantity > 0
+        ? lots.reduce((s, l) => s + l.quantity * l.entryPrice, 0) / quantity
+        : 0;
+    return { quantity, cost, vwap };
+  };
+
+  function recordFill(
+    asset: string,
+    side: PaperFillSide,
+    type: "market" | "limit",
+    decidedCandle: string,
+    candleTs: string,
+    price: number,
+    quantity: number,
+    fee: number,
+    label: string | undefined,
+    limitPrice?: number,
+  ): void {
+    orderSeq += 1;
+    const id = `order-${orderSeq}`;
+    orders.push({
+      id,
+      asset,
+      side,
+      type,
+      status: "filled",
+      decidedCandle,
+      ...(type === "limit" ? { limitPrice: limitPrice ?? price } : {}),
+      ...(label !== undefined ? { level: label } : {}),
+    });
+    fills.push({
+      orderId: id,
+      asset,
+      side,
+      quantity,
+      price,
+      fee,
+      decidedCandle,
+      candleTs,
+    });
+  }
+
+  function buyMarket(
+    asset: string,
+    intent: PendingOrder,
+    candle: PaperCandle,
+    timestamp: string,
+  ): void {
+    if (kind === "signal" && lotsOf(asset).length > 0) return;
+    const spend = Math.min(intent.spend ?? allocation, cash);
+    const price = executionPrice(candle.open, slippageRate);
+    const quantity = spend > 0 ? spend / (price * (1 + feeRate)) : 0;
+    if (quantity <= 0) return;
+    const notional = quantity * price;
+    const fee = notional * feeRate;
+    const total = notional + fee;
+    cash = Math.max(0, cash - total);
+    const lot: Lot = {
+      quantity,
+      cost: total,
+      entryPrice: price,
+      label: intent.label ?? "entry",
+      gridIndex: intent.gridIndex,
+    };
+    positions.set(asset, [...lotsOf(asset), lot]);
+    recordFill(
+      asset,
+      "buy",
+      "market",
+      intent.decidedCandle,
+      timestamp,
+      price,
+      quantity,
+      fee,
+      kind === "signal" ? undefined : lot.label,
+    );
+  }
+
+  function sellMarket(
+    asset: string,
+    intent: PendingOrder,
+    candle: PaperCandle,
+    timestamp: string,
+  ): void {
+    const current = lotsOf(asset);
+    const toSell = (intent.lots ?? current).filter((l) => current.includes(l));
+    if (toSell.length === 0) return;
+    const { quantity, cost } = aggregate(toSell);
+    const price = executionPrice(candle.open, -slippageRate);
+    const notional = quantity * price;
+    const fee = notional * feeRate;
+    const proceeds = notional - fee;
+    cash += proceeds;
+    tradeCount += 1;
+    if (proceeds - cost > 0) winCount += 1;
+    positions.set(
+      asset,
+      current.filter((l) => !toSell.includes(l)),
+    );
+    recordFill(
+      asset,
+      "sell",
+      "market",
+      intent.decidedCandle,
+      timestamp,
+      price,
+      quantity,
+      fee,
+      intent.label === "exit" ? undefined : intent.label,
+    );
+  }
+
+  function buyLimit(
+    asset: string,
+    limitPrice: number,
+    spendUsdt: number,
+    timestamp: string,
+    label: string,
+    gridIndex?: number,
+  ): boolean {
+    const price = quantizeDown(limitPrice);
+    const quantity = quantizeDown(
+      Math.min(spendUsdt, cash) / (price * (1 + feeRate)),
+    );
+    if (quantity <= 0 || price <= 0) return false;
+    const notional = quantity * price;
+    const fee = notional * feeRate;
+    const total = notional + fee;
+    cash = Math.max(0, cash - total);
+    const lot: Lot = {
+      quantity,
+      cost: total,
+      entryPrice: price,
+      label,
+      gridIndex,
+    };
+    positions.set(asset, [...lotsOf(asset), lot]);
+    recordFill(
+      asset,
+      "buy",
+      "limit",
+      timestamp,
+      timestamp,
+      price,
+      quantity,
+      fee,
+      label,
+      price,
+    );
+    return true;
+  }
+
+  function sellLimitLot(
+    asset: string,
+    lot: Lot,
+    limitPrice: number,
+    timestamp: string,
+    label: string,
+  ): void {
+    const price = quantizeDown(limitPrice);
+    const notional = lot.quantity * price;
+    const fee = notional * feeRate;
+    const proceeds = notional - fee;
+    cash += proceeds;
+    tradeCount += 1;
+    if (proceeds - lot.cost > 0) winCount += 1;
+    positions.set(
+      asset,
+      lotsOf(asset).filter((l) => l !== lot),
+    );
+    recordFill(
+      asset,
+      "sell",
+      "limit",
+      timestamp,
+      timestamp,
+      price,
+      lot.quantity,
+      fee,
+      label,
+      price,
+    );
+  }
+
+  const gridLines =
+    kind === "grid"
+      ? calcGridLines(
+          def.lowerPrice!,
+          def.upperPrice!,
+          def.gridLevels!,
+          def.spacingType ?? "arithmetic",
+        )
+      : [];
+  const seeded = new Set<string>();
+  const dcaCycleClosedAt = new Map<string, string>();
+
   for (const timestamp of timeline) {
     for (const asset of assets) {
       const candleIndex = indexAt.get(asset)!.get(timestamp);
       if (candleIndex === undefined) continue;
       const candle = candles.get(asset)![candleIndex]!;
       lastClose.set(asset, candle.close);
-      // Warmup do live: candle anterior ao corte só alimenta indicador.
       if (
         evaluateFromMs !== undefined &&
         Date.parse(timestamp) < evaluateFromMs
@@ -241,89 +519,153 @@ export function runPaperBacktest(
         continue;
       }
 
-      const intent = pending.get(asset);
-      if (intent !== undefined) {
-        pending.delete(asset);
-        const position = positions.get(asset);
-        if (intent.side === "buy" && position === undefined) {
-          const spend = Math.min(allocation, cash);
-          const price = executionPrice(candle.open, slippageRate);
-          const quantity = spend > 0 ? spend / (price * (1 + feeRate)) : 0;
-          if (quantity > 0) {
-            const notional = quantity * price;
-            const fee = notional * feeRate;
-            const total = notional + fee;
-            // Resíduo de float: o clamp mantém cash >= 0 (CHECK do banco).
-            cash = Math.max(0, cash - total);
-            positions.set(asset, { quantity, cost: total });
-            orderSeq += 1;
-            const id = `order-${orderSeq}`;
-            orders.push({
-              id,
-              asset,
-              side: "buy",
-              type: "market",
-              status: "filled",
-              decidedCandle: intent.decidedCandle,
-            });
-            fills.push({
-              orderId: id,
-              asset,
-              side: "buy",
-              quantity,
-              price,
-              fee,
-              decidedCandle: intent.decidedCandle,
-              candleTs: timestamp,
-            });
-          }
-        } else if (intent.side === "sell" && position !== undefined) {
-          const price = executionPrice(candle.open, -slippageRate);
-          const notional = position.quantity * price;
-          const fee = notional * feeRate;
-          const proceeds = notional - fee;
-          cash += proceeds;
-          tradeCount += 1;
-          if (proceeds - position.cost > 0) winCount += 1;
-          positions.delete(asset);
-          orderSeq += 1;
-          const id = `order-${orderSeq}`;
-          orders.push({
-            id,
-            asset,
-            side: "sell",
-            type: "market",
-            status: "filled",
-            decidedCandle: intent.decidedCandle,
-          });
-          fills.push({
-            orderId: id,
-            asset,
-            side: "sell",
-            quantity: position.quantity,
-            price,
-            fee,
-            decidedCandle: intent.decidedCandle,
-            candleTs: timestamp,
-          });
-        }
+      // 1) Market pendings decididas em candle anterior, no open deste.
+      const scheduled = pending.get(asset)!;
+      pending.set(asset, []);
+      for (const intent of scheduled) {
+        if (intent.side === "buy") buyMarket(asset, intent, candle, timestamp);
+        else sellMarket(asset, intent, candle, timestamp);
       }
 
+      const lotsAtStart = [...lotsOf(asset)];
+
+      // 2) Limits resting: GRID (TP por rung, depois compras) e safety orders.
+      if (kind === "grid") {
+        const heldRungs = new Set(
+          lotsAtStart.flatMap((l) =>
+            l.gridIndex !== undefined ? [l.gridIndex] : [],
+          ),
+        );
+        for (const lot of lotsAtStart) {
+          if (
+            lot.gridIndex === undefined ||
+            lot.gridIndex >= gridLines.length - 1
+          )
+            continue;
+          const tp = gridLines[lot.gridIndex + 1]!;
+          if (limitFillPrice("sell", tp, candle) !== null) {
+            sellLimitLot(asset, lot, tp, timestamp, `grid:${lot.gridIndex}`);
+          }
+        }
+        for (let i = 0; i < gridLines.length - 1; i += 1) {
+          if (heldRungs.has(i)) continue;
+          if (limitFillPrice("buy", gridLines[i]!, candle) !== null) {
+            buyLimit(
+              asset,
+              gridLines[i]!,
+              def.orderSizeUsdt!,
+              timestamp,
+              `grid:${i}`,
+              i,
+            );
+          }
+        }
+      } else if (kind === "dca" && lotsAtStart.length > 0) {
+        const { vwap } = aggregate(lotsAtStart);
+        const filled = new Set(lotsAtStart.map((l) => l.label));
+        (def.safetyOrders ?? []).forEach((so, i) => {
+          if (filled.has(`so:${i}`)) return;
+          const limit = quantizeDown(vwap * (1 - so.priceDeviationPct / 100));
+          if (limit > 0 && limitFillPrice("buy", limit, candle) !== null) {
+            buyLimit(
+              asset,
+              limit,
+              def.baseOrderUsdt! * so.sizeMultiplier,
+              timestamp,
+              `so:${i}`,
+            );
+          }
+        });
+      }
+
+      // 3) Decisões no close: geram market no próximo candle. SL vence TP.
       const signal = signals.get(asset)!;
-      const holding = positions.get(asset) !== undefined;
-      if (signal.entry[candleIndex] === true && !holding) {
-        pending.set(asset, { side: "buy", decidedCandle: timestamp });
-      } else if (signal.exit[candleIndex] === true && holding) {
-        pending.set(asset, { side: "sell", decidedCandle: timestamp });
+      const lots = lotsOf(asset);
+      const holding = lots.length > 0;
+      const queue = pending.get(asset)!;
+      const touchExit = (label: "sl" | "tp"): boolean => {
+        if (!holding) return false;
+        const { vwap } = aggregate(lots);
+        const sl =
+          def.stopLossPct !== undefined &&
+          candle.low <= vwap * (1 - def.stopLossPct / 100);
+        const tp =
+          def.takeProfitPct !== undefined &&
+          candle.high >= vwap * (1 + def.takeProfitPct / 100);
+        if (label === "sl" ? sl : tp && !sl) {
+          queue.push({
+            side: "sell",
+            decidedCandle: timestamp,
+            label,
+            lots: [...lots],
+          });
+          return true;
+        }
+        return false;
+      };
+
+      if (kind === "signal") {
+        if (signal.entry[candleIndex] === true && !holding) {
+          queue.push({ side: "buy", decidedCandle: timestamp });
+        } else if (signal.exit[candleIndex] === true && holding) {
+          queue.push({
+            side: "sell",
+            decidedCandle: timestamp,
+            label: "exit",
+            lots: [...lots],
+          });
+        } else if (holding) {
+          touchExit("sl") || touchExit("tp");
+        }
+      } else if (kind === "dca") {
+        if (holding) {
+          touchExit("sl") || touchExit("tp");
+        } else if (!queue.some((p) => p.side === "buy")) {
+          const hasEntry = (def.entry?.conditions?.length ?? 0) > 0;
+          const entryOk = hasEntry ? signal.entry[candleIndex] === true : true;
+          // Ciclo encerrado neste candle (sell executada no open) não reentra já.
+          const justClosed =
+            dcaCycleClosedAt.get(asset) === timestamp ||
+            scheduled.some((p) => p.side === "sell");
+          if (entryOk && !justClosed) {
+            queue.push({
+              side: "buy",
+              decidedCandle: timestamp,
+              spend: def.baseOrderUsdt!,
+              label: "base",
+            });
+          }
+        }
+      } else if (kind === "grid") {
+        if (!seeded.has(asset)) {
+          seeded.add(asset);
+          if (def.initialPosition === "market_buy" && !holding) {
+            let rung = 0;
+            gridLines.forEach((line, i) => {
+              if (line <= candle.close && i < gridLines.length - 1) rung = i;
+            });
+            queue.push({
+              side: "buy",
+              decidedCandle: timestamp,
+              spend: def.orderSizeUsdt!,
+              label: "grid-seed",
+              gridIndex: rung,
+            });
+          }
+        }
+        if (holding && def.stopLossPct !== undefined) {
+          touchExit("sl");
+        }
+      }
+      if (kind === "dca" && scheduled.some((p) => p.side === "sell")) {
+        dcaCycleClosedAt.set(asset, timestamp);
       }
     }
 
     let holdingsValue = 0;
     for (const asset of assets) {
-      const position = positions.get(asset);
-      if (position !== undefined) {
-        holdingsValue += position.quantity * (lastClose.get(asset) ?? 0);
-      }
+      const { quantity } = aggregate(lotsOf(asset));
+      if (quantity > 0) holdingsValue += quantity * (lastClose.get(asset) ?? 0);
     }
     if (
       evaluateFromMs === undefined ||
@@ -339,9 +681,8 @@ export function runPaperBacktest(
   let maxDrawdown = 0;
   for (const point of equityCurve) {
     peak = Math.max(peak, point.equity);
-    if (peak > 0) {
+    if (peak > 0)
       maxDrawdown = Math.max(maxDrawdown, (peak - point.equity) / peak);
-    }
   }
   const feesTotal = fills.reduce((sum, fill) => sum + fill.fee, 0);
 
@@ -350,7 +691,9 @@ export function runPaperBacktest(
     fills,
     equityCurve,
     holdings: Object.fromEntries(
-      [...positions].map(([asset, position]) => [asset, position.quantity]),
+      assets
+        .map((a) => [a, aggregate(lotsOf(a)).quantity] as const)
+        .filter((entry): entry is readonly [string, number] => entry[1] > 0),
     ),
     cash,
     finalEquity,

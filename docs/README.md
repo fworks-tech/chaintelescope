@@ -24,6 +24,8 @@ Single entry point for ChainTelescope documentation. If a doc is not listed here
 - [`adr/0012-paper-indicator-contracts.md`](adr/0012-paper-indicator-contracts.md) — paper-trading indicator formulas, warm-up, rule operands and versioning
 - [`adr/0013-paper-backtest-execution.md`](adr/0013-paper-backtest-execution.md) — paper-trading fill timing, position sizing, bounds and metric formulas
 - [`adr/0014-paper-live-runner.md`](adr/0014-paper-live-runner.md) — restart-safe live runner: checkpoint replay, ledger reconciliation, worker lease claims, stale-data pauses
+- [`adr/0015-paper-strategy-kinds.md`](adr/0015-paper-strategy-kinds.md) — signal/DCA/GRID kinds as planners in the existing engine; TP/SL touch semantics; no OpenTrader runtime import
+- [`adr/0016-paper-numeric-policy.md`](adr/0016-paper-numeric-policy.md) — native-number engine arithmetic, quantized limit boundary, exact NUMERIC at rest
 - [`adr/archive/`](adr/archive/) — superseded records (do not rewrite; see ADR-0007)
 
 ## Specs (canonical — `tasks/` retired)
