@@ -170,10 +170,24 @@ export default function StrategyBuilder(): JSX.Element {
           Array.isArray((value as { conditions?: unknown }).conditions);
         const emptyGroup = { op: "and", conditions: [] } as const;
         const loadedKind = loaded?.kind ?? "signal";
+        // Legado sem kind: TP/SL foram ignorados até aqui; o rascunho vira
+        // signal explícito ao salvar — não carregar os percentuais velhos
+        // (podem ser inválidos ou ativar TP/SL sem o usuário pedir).
+        const {
+          kind: _legacyKind,
+          takeProfitPct: _legacyTp,
+          stopLossPct: _legacySl,
+          ...loadedRest
+        } = loaded ?? ({} as PaperStrategyDefinition);
+        const baseLoaded = (
+          loaded !== undefined && loaded.kind === undefined
+            ? loadedRest
+            : loaded
+        ) as PaperStrategyDefinition;
         setDefinition(
           loaded
             ? {
-                ...loaded,
+                ...baseLoaded,
                 indicators: Array.isArray(loaded.indicators)
                   ? loaded.indicators
                   : [],
@@ -190,7 +204,10 @@ export default function StrategyBuilder(): JSX.Element {
               }
             : fallback,
         );
-        setSafetyDraft(formatSafetyOrders(loaded?.safetyOrders));
+        // safetyOrders legado pode ser qualquer lixo ignorado: só DCA lê.
+        setSafetyDraft(
+          loadedKind === "dca" ? formatSafetyOrders(loaded?.safetyOrders) : "",
+        );
         setSafetyDraftInvalid(false);
       })
       .catch((err: unknown) => {
@@ -401,8 +418,9 @@ export default function StrategyBuilder(): JSX.Element {
                     : kind === "grid"
                       ? defaultGridDefinition()
                       : defaultDefinition();
+                // Troca de kind = rascunho novo do kind: só assets/interval
+                // sobrevivem (stopLossPct de DCA não vaza para GRID).
                 setDefinition({
-                  ...definition,
                   ...base,
                   kind,
                   assets: definition.assets,

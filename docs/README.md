@@ -49,6 +49,7 @@ Single entry point for ChainTelescope documentation. If a doc is not listed here
 - [`security/threat-model.md`](security/threat-model.md) — assets, trust boundaries, attacks, OWASP mapping
 - [`security/secrets.md`](security/secrets.md) — every API variable, rotation, leak response
 - [`security/passwords.md`](security/passwords.md) — Argon2id, throttling, rotation
+- [`third-party/opentrader.md`](third-party/opentrader.md) — OpenTrader attribution (Apache-2.0 grid math reuse)
 - [`editorial/news-sources.md`](editorial/news-sources.md) — source rights, image policy, onboarding and takedown
 
 ## Research

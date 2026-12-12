@@ -13,12 +13,15 @@
  */
 export function quantizeDown(value: number): number {
   if (!Number.isFinite(value)) return value;
+  // +1e-4 na escala 1e8 (um décimo de milésimo de tick) absorve erro de float
+  // de contas como 100 * (1 - 0.34) = 65.99999999999999 sem subir um tick real.
+  const floorShifted = (shifted: number) => Math.floor(shifted + 1e-4) / 1e8;
   const shifted = Number(`${value}e8`);
-  if (Number.isFinite(shifted)) return Math.floor(shifted) / 1e8;
+  if (Number.isFinite(shifted)) return floorShifted(shifted);
   // value em notação exponencial (ex.: 1e-9): soma o expoente antes de parsear.
   const [mantissa, exponent] = String(value).split("e");
   const shiftedExp = Number(`${mantissa}e${Number(exponent ?? 0) + 8}`);
-  return Math.floor(shiftedExp) / 1e8;
+  return floorShifted(shiftedExp);
 }
 
 /**

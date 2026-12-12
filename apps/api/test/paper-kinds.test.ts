@@ -293,7 +293,7 @@ describe("fases por timestamp", () => {
           stale: false,
         },
       ],
-      config: { startingBalance: 300, feeBps: 0, slippageBps: 0 },
+      config: { startingBalance: 250, feeBps: 0, slippageBps: 0 },
     });
     const ethBase = r.fills.find((f) => f.asset === "ETH" && f.side === "buy")!;
     expect(ethBase.price).toBe(100);
@@ -397,9 +397,70 @@ describe("quantização decimal", () => {
   });
 });
 
+describe("fronteiras exatas (float)", () => {
+  it("TP exato tocado dispara; um tick abaixo não", () => {
+    const exact = run(signal, [
+      c(0, 100, 100, 100, 100),
+      c(1, 100, 100, 100, 100),
+      c(2, 100, 110, 100, 110),
+      c(3, 110, 110, 110, 110),
+    ]);
+    expect(exact.orders.some((o) => o.level === "tp")).toBe(true);
+    const short = run(signal, [
+      c(0, 100, 100, 100, 100),
+      c(1, 100, 100, 100, 100),
+      c(2, 100, 109.99, 100, 109.99),
+      c(3, 110, 110, 110, 110),
+    ]);
+    expect(short.orders.some((o) => o.level === "tp")).toBe(false);
+  });
+
+  it("safety DCA em tick exato (VWAP 100, -34% = 66) toca com low 66", () => {
+    const def: PaperStrategyDefinition = {
+      assets: ["BTC"],
+      interval: "1h",
+      indicators: [],
+      entry: entryAlways,
+      exit: exitNever,
+      kind: "dca",
+      baseOrderUsdt: 100,
+      takeProfitPct: 50,
+      safetyOrders: [{ priceDeviationPct: 34, sizeMultiplier: 1 }],
+    };
+    const r = run(def, [
+      c(0, 100, 100, 100, 100),
+      c(1, 100, 100, 100, 100),
+      c(2, 100, 100, 66, 66),
+    ]);
+    expect(r.orders.some((o) => o.level === "so:0")).toBe(true);
+    expect(quantizeDown(100 * (1 - 34 / 100))).toBe(66);
+  });
+
+  it("saída limit do seed vende quantidade quantizada em 8 casas", () => {
+    const def: PaperStrategyDefinition = {
+      assets: ["BTC"],
+      interval: "1h",
+      indicators: [],
+      entry: entryAlways,
+      exit: exitNever,
+      kind: "grid",
+      lowerPrice: 3,
+      upperPrice: 4,
+      gridLevels: 2,
+      spacingType: "arithmetic",
+      orderSizeUsdt: 100,
+      initialPosition: "market_buy",
+    };
+    const r = run(def, [c(0, 3, 3, 3, 3), c(1, 4, 4, 4, 4)]);
+    const sell = r.fills.find((f) => f.side === "sell")!;
+    expect(sell.quantity).toBe(33.33333333);
+  });
+});
+
 describe("compatibilidade de replay", () => {
   it("signal legado sem kind não aplica TP mesmo com campo presente", () => {
-    const legacy = { ...signal, kind: undefined, stopLossPct: undefined };
+    const { kind: _k, stopLossPct: _s, ...legacyRest } = signal;
+    const legacy: PaperStrategyDefinition = legacyRest;
     const r = run(legacy, [
       c(0, 100, 100, 100, 100),
       c(1, 100, 100, 100, 100),

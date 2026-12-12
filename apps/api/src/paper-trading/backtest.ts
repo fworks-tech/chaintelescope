@@ -459,7 +459,11 @@ export function runPaperBacktest(
     label: string,
   ): void {
     const price = limitPrice;
-    const notional = lot.quantity * price;
+    // Quantidade executada quantizada (ADR-0016); o resíduo < 1e-8 é poeira
+    // abaixo da precisão do ledger e é descartado (lote sai inteiro).
+    const quantity = quantizeDown(lot.quantity);
+    if (quantity <= 0) return;
+    const notional = quantity * price;
     const fee = notional * feeRate;
     const proceeds = notional - fee;
     cash += proceeds;
@@ -476,7 +480,7 @@ export function runPaperBacktest(
       timestamp,
       timestamp,
       price,
-      lot.quantity,
+      quantity,
       fee,
       label,
       price,
@@ -620,10 +624,15 @@ export function runPaperBacktest(
       const touchExit = (label: "sl" | "tp"): boolean => {
         if (!holding) return false;
         const { vwap } = aggregate(lots);
+        // Tolerância relativa: alvo exato tocado não pode perder por erro de
+        // float (100 * 1.1 = 110.00000000000001 > high 110).
+        const within = (target: number) => target * 1e-9;
+        const slTarget = slPct === undefined ? null : vwap * (1 - slPct / 100);
+        const tpTarget = tpPct === undefined ? null : vwap * (1 + tpPct / 100);
         const sl =
-          slPct !== undefined && candle.low <= vwap * (1 - slPct / 100);
+          slTarget !== null && candle.low <= slTarget + within(slTarget);
         const tp =
-          tpPct !== undefined && candle.high >= vwap * (1 + tpPct / 100);
+          tpTarget !== null && candle.high >= tpTarget - within(tpTarget);
         if (label === "sl" ? sl : tp && !sl) {
           queue.push({
             side: "sell",
