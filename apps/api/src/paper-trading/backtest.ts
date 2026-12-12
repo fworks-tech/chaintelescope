@@ -10,6 +10,7 @@ import type {
   PaperCandleSeries,
   PaperStrategyDefinition,
 } from "@chaintelescope/shared";
+import { calcGridLines, quantizeDown } from "@chaintelescope/shared";
 import { evaluateSignals, type PaperSignals } from "./rules.js";
 
 /** Premissas de execução pinadas no run. `*Bps` é base 10.000 (40 = 0,40%). */
@@ -108,33 +109,7 @@ interface PendingOrder {
   readonly gridIndex?: number | undefined;
 }
 
-/** Arredonda para baixo em 8 casas: preço/quantidade limit na fronteira. */
-function quantizeDown(value: number): number {
-  return Math.floor(value * 1e8) / 1e8;
-}
-
-/**
- * Linhas do GRID (matemática adaptada de `packages/tools/src/grid` do
- * OpenTrader, Apache-2.0 © bludnic — ver docs/third-party). Aritmético:
- * passo constante; geométrico: razão constante entre linhas.
- */
-export function calcGridLines(
-  lowerPrice: number,
-  upperPrice: number,
-  levels: number,
-  spacingType: "arithmetic" | "geometric" = "arithmetic",
-): number[] {
-  if (levels < 2) throw new Error("grid needs at least 2 levels");
-  const lines: number[] = [];
-  for (let i = 0; i < levels; i += 1) {
-    const price =
-      spacingType === "geometric"
-        ? lowerPrice * Math.pow(upperPrice / lowerPrice, i / (levels - 1))
-        : lowerPrice + ((upperPrice - lowerPrice) / (levels - 1)) * i;
-    lines.push(quantizeDown(price));
-  }
-  return lines;
-}
+export { calcGridLines, quantizeDown } from "@chaintelescope/shared";
 
 /**
  * Preço de fill de uma ordem limitada: compra quando o low toca o limite,
@@ -218,10 +193,19 @@ function validateInput(input: PaperBacktestInput): {
   const kind = d.kind ?? "signal";
   const positive = (v: number | undefined): boolean =>
     v !== undefined && Number.isFinite(v) && v > 0;
-  if (d.takeProfitPct !== undefined && !positive(d.takeProfitPct)) {
+  // Sem `kind` explícito a definição é legada (salva antes de TP/SL): os
+  // campos são ignorados, como o engine antigo fazia. GRID não usa TP.
+  const legacy = d.kind === undefined;
+  if (
+    !legacy &&
+    kind !== "grid" &&
+    d.takeProfitPct !== undefined &&
+    !positive(d.takeProfitPct)
+  ) {
     throw new Error("takeProfitPct must be positive");
   }
   if (
+    !legacy &&
     d.stopLossPct !== undefined &&
     (!positive(d.stopLossPct) || d.stopLossPct > 100)
   ) {
@@ -291,6 +275,9 @@ export function runPaperBacktest(
 
   const kind = input.definition.kind ?? "signal";
   const def = input.definition;
+  // Legado sem `kind`: TP/SL ignorados (semântica pré-TP/SL preservada).
+  const tpPct = def.kind === undefined ? undefined : def.takeProfitPct;
+  const slPct = def.kind === undefined ? undefined : def.stopLossPct;
 
   let cash = input.config.startingBalance;
   const positions = new Map<string, Lot[]>();
@@ -587,11 +574,9 @@ export function runPaperBacktest(
         if (!holding) return false;
         const { vwap } = aggregate(lots);
         const sl =
-          def.stopLossPct !== undefined &&
-          candle.low <= vwap * (1 - def.stopLossPct / 100);
+          slPct !== undefined && candle.low <= vwap * (1 - slPct / 100);
         const tp =
-          def.takeProfitPct !== undefined &&
-          candle.high >= vwap * (1 + def.takeProfitPct / 100);
+          tpPct !== undefined && candle.high >= vwap * (1 + tpPct / 100);
         if (label === "sl" ? sl : tp && !sl) {
           queue.push({
             side: "sell",
@@ -653,7 +638,7 @@ export function runPaperBacktest(
             });
           }
         }
-        if (holding && def.stopLossPct !== undefined) {
+        if (holding && slPct !== undefined) {
           touchExit("sl");
         }
       }

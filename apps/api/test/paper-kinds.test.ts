@@ -189,4 +189,102 @@ describe("validação dos kinds", () => {
     });
     expect(errors.some((e) => e.path === "upperPrice")).toBe(true);
   });
+
+  it("legado sem kind: TP/SL ignorados na validação", () => {
+    const errors = validatePaperStrategyDefinition({
+      ...signal,
+      kind: undefined,
+      stopLossPct: 0,
+      takeProfitPct: "unused",
+    });
+    expect(errors).toEqual([]);
+    const explicit = validatePaperStrategyDefinition({
+      ...signal,
+      stopLossPct: 0,
+    });
+    expect(explicit.some((e) => e.path === "stopLossPct")).toBe(true);
+  });
+
+  it("GRID ignora takeProfitPct na validação", () => {
+    const errors = validatePaperStrategyDefinition({
+      ...signal,
+      kind: "grid",
+      lowerPrice: 90,
+      upperPrice: 110,
+      gridLevels: 3,
+      spacingType: "arithmetic",
+      orderSizeUsdt: 10,
+      takeProfitPct: "unused",
+    });
+    expect(errors.some((e) => e.path === "takeProfitPct")).toBe(false);
+  });
+
+  it("GRID rejeita linhas que colapsam após quantização", () => {
+    for (const [lowerPrice, upperPrice] of [
+      [1e-9, 2e-8],
+      [1.000000001, 1.000000002],
+    ]) {
+      const errors = validatePaperStrategyDefinition({
+        ...signal,
+        kind: "grid",
+        lowerPrice,
+        upperPrice,
+        gridLevels: 2,
+        spacingType: "arithmetic",
+        orderSizeUsdt: 10,
+      });
+      expect(errors.some((e) => e.path === "gridLevels")).toBe(true);
+    }
+  });
+
+  it("DCA: entry não-grupo rejeitado; {} e exit lixo aceitos", () => {
+    const base = {
+      ...signal,
+      kind: "dca",
+      baseOrderUsdt: 100,
+      takeProfitPct: 10,
+      stopLossPct: 20,
+      safetyOrders: [{ priceDeviationPct: 10, sizeMultiplier: 1 }],
+    };
+    expect(
+      validatePaperStrategyDefinition({ ...base, entry: "unused" }).some(
+        (e) => e.path === "entry",
+      ),
+    ).toBe(true);
+    expect(
+      validatePaperStrategyDefinition({ ...base, entry: {}, exit: "unused" }),
+    ).toEqual([]);
+  });
+});
+
+describe("compatibilidade de replay", () => {
+  it("signal legado sem kind não aplica TP mesmo com campo presente", () => {
+    const legacy = { ...signal, kind: undefined, stopLossPct: undefined };
+    const r = run(legacy, [
+      c(0, 100, 100, 100, 100),
+      c(1, 100, 100, 100, 100),
+      c(2, 100, 111, 100, 110),
+      c(3, 130, 130, 130, 130),
+    ]);
+    expect(r.fills.filter((f) => f.side === "sell")).toHaveLength(0);
+    expect(r.holdings.BTC).toBe(10);
+  });
+
+  it("GRID com grupos lixo e TP lixo roda sem lançar", () => {
+    const junk = {
+      ...signal,
+      kind: "grid",
+      lowerPrice: 90,
+      upperPrice: 110,
+      gridLevels: 3,
+      spacingType: "arithmetic",
+      orderSizeUsdt: 90,
+      initialPosition: "flat",
+      entry: "unused",
+      exit: "unused",
+      takeProfitPct: "unused",
+    } as unknown as PaperStrategyDefinition;
+    const r = run(junk, [c(0, 115, 115, 115, 115), c(1, 99, 100, 99, 99)]);
+    expect(r.fills).toHaveLength(1);
+  });
 });

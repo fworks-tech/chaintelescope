@@ -122,20 +122,53 @@ export function evaluateRuleGroup(
  * @param {readonly PaperCandle[]} candles - Candles fechados em ordem.
  * @returns {PaperSignals} Entrada e saída por candle.
  */
+function isRuleGroup(value: unknown): value is PaperRuleGroup {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    Array.isArray((value as PaperRuleGroup).conditions)
+  );
+}
+
 export function evaluateSignals(
   definition: PaperStrategyDefinition,
   candles: readonly PaperCandle[],
 ): PaperSignals {
+  const kind = definition.kind ?? "signal";
+  // GRID não usa grupos; DCA só usa entry (e só se for um grupo válido).
+  // Grupos ignorados ou malformados nunca são avaliados: replay não quebra
+  // por campo que o planner do kind não lê.
+  const entryGroup =
+    kind !== "grid" && isRuleGroup(definition.entry)
+      ? definition.entry
+      : undefined;
+  const exitGroup =
+    kind === "signal" && isRuleGroup(definition.exit)
+      ? definition.exit
+      : undefined;
+  if (entryGroup === undefined && exitGroup === undefined) {
+    return {
+      entry: candles.map(() => false),
+      exit: candles.map(() => false),
+    };
+  }
   const context: PaperEvaluationContext = {
     candles,
     indicators: computeIndicators(definition, candles),
   };
   const entry: boolean[] = [];
   const exit: boolean[] = [];
-  const empty: PaperRuleGroup = { op: "and", conditions: [] };
   candles.forEach((_, index) => {
-    entry.push(evaluateRuleGroup(definition.entry ?? empty, context, index));
-    exit.push(evaluateRuleGroup(definition.exit ?? empty, context, index));
+    entry.push(
+      entryGroup !== undefined
+        ? evaluateRuleGroup(entryGroup, context, index)
+        : false,
+    );
+    exit.push(
+      exitGroup !== undefined
+        ? evaluateRuleGroup(exitGroup, context, index)
+        : false,
+    );
   });
   return { entry, exit };
 }

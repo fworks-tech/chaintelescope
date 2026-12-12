@@ -547,7 +547,13 @@ export const paperPlugin: Plugin<PaperRouteOptions> = {
           );
         }
         const version = await strategies.addVersion(owner, strategyId, {
-          definition: payload.definition,
+          // Fronteira legado/novo (ADR-0015): versão salva a partir de agora
+          // sempre sai com `kind` explícito; ausência dele nas linhas antigas
+          // significa semântica pré-TP/SL no validator e no engine.
+          definition: {
+            ...payload.definition,
+            kind: payload.definition.kind ?? "signal",
+          },
           indicatorSetVersion: INDICATOR_SET_VERSION,
         });
         if (version === undefined) {

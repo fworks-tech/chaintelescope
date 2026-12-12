@@ -6,6 +6,7 @@
  */
 
 import { PAPER_CANDLE_INTERVALS } from "./market.js";
+import { calcGridLines } from "./paper-grid.js";
 import {
   PAPER_GROUP_OPERATORS,
   PAPER_INDICATOR_SPECS,
@@ -413,17 +414,22 @@ function positivePct(
   return true;
 }
 
-/** Campos por kind (TP/SL, DCA, GRID); regras de entrada/saída só no signal. */
+/**
+ * Campos por kind (TP/SL, DCA, GRID); regras de entrada/saída só no signal.
+ * Sem `kind` explícito a definição é legada: TP/SL são ignorados (o engine
+ * antigo os ignorava) — novas versões saem do save sempre com `kind`.
+ */
 function validateKindExtras(
   input: Record<string, unknown>,
   kind: PaperStrategyKind,
   errors: Errors,
+  legacy: boolean,
 ): void {
-  if (input.stopLossPct !== undefined) {
+  if (!legacy && input.stopLossPct !== undefined) {
     positivePct(input.stopLossPct, "stopLossPct", errors, 100);
   }
   if (kind === "signal") {
-    if (input.takeProfitPct !== undefined) {
+    if (!legacy && input.takeProfitPct !== undefined) {
       positivePct(input.takeProfitPct, "takeProfitPct", errors);
     }
     return;
@@ -542,6 +548,39 @@ function validateKindExtras(
       "must be flat or market_buy",
     );
   }
+  // Linhas quantizadas são as que executam: faixa que colapsa no arredondamento
+  // de 8 casas (zero ou duplicada) é inválida já no save, não só no replay.
+  const levelsOk =
+    isFiniteNumber(levels) &&
+    Number.isInteger(levels) &&
+    levels >= 2 &&
+    levels <= PAPER_STRATEGY_LIMITS.maxGridLevels;
+  const upperOk =
+    isFiniteNumber(input.upperPrice) &&
+    lowerOk &&
+    input.upperPrice > (input.lowerPrice as number);
+  const spacingOk =
+    input.spacingType === "arithmetic" || input.spacingType === "geometric";
+  if (lowerOk && upperOk && levelsOk && spacingOk) {
+    const lines = calcGridLines(
+      input.lowerPrice as number,
+      input.upperPrice as number,
+      levels as number,
+      input.spacingType as "arithmetic" | "geometric",
+    );
+    const bad = lines.some(
+      (line, i) =>
+        !Number.isFinite(line) || line <= 0 || (i > 0 && line <= lines[i - 1]!),
+    );
+    if (bad) {
+      error(
+        errors,
+        "gridLevels",
+        "invalid_param",
+        "quantized grid lines must be positive and strictly increasing",
+      );
+    }
+  }
 }
 
 /**
@@ -575,7 +614,7 @@ export function validatePaperStrategyDefinition(
       error(errors, "kind", "invalid_definition", "unknown strategy kind");
     }
   }
-  validateKindExtras(input, kind, errors);
+  validateKindExtras(input, kind, errors, input.kind === undefined);
   // DCA/GRID podem omitir indicadores; no signal continuam obrigatórios.
   const types =
     input.indicators === undefined && kind !== "signal"
@@ -585,14 +624,33 @@ export function validatePaperStrategyDefinition(
   if (kind === "signal") {
     validateGroup(input.entry, "entry", 1, types, state, errors);
     validateGroup(input.exit, "exit", 1, types, state, errors);
-  } else if (
-    isRecord(input.entry) &&
-    Array.isArray(input.entry.conditions) &&
-    input.entry.conditions.length > 0
-  ) {
-    // DCA pode condicionar a ordem base; GRID ignora entry/exit.
-    if (kind === "dca")
-      validateGroup(input.entry, "entry", 1, types, state, errors);
+  } else if (kind === "dca") {
+    // DCA: exit não é usado pelo planner e é ignorado. Entry omitido ou com
+    // conditions vazio = entrada incondicional; fornecido e malformado =
+    // erro no save (não no replay). GRID ignora entry/exit por completo.
+    if (input.entry !== undefined) {
+      if (!isRecord(input.entry)) {
+        error(
+          errors,
+          "entry",
+          "invalid_rule_group",
+          "entry must be a rule group when supplied",
+        );
+      } else if (input.entry.conditions !== undefined) {
+        if (!Array.isArray(input.entry.conditions)) {
+          error(
+            errors,
+            "entry.conditions",
+            "invalid_rule_group",
+            "conditions must be an array when supplied",
+          );
+        } else if (input.entry.conditions.length > 0) {
+          validateGroup(input.entry, "entry", 1, types, state, errors);
+        }
+      }
+      // Record sem `conditions` (ex.: {}) = entrada incondicional, como o
+      // planner já tratava antes desta validação existir.
+    }
   }
   return errors;
 }
