@@ -105,7 +105,22 @@ export const PAPER_STRATEGY_LIMITS = {
   maxIndicators: 16,
   maxConditions: 32,
   maxDepth: 4,
+  maxGridLevels: 100,
+  maxSafetyOrders: 10,
 } as const;
+
+/**
+ * Forma da estratégia. Ausente = "signal" (definições salvas antes desta
+ * versão não têm `kind` e continuam válidas — o live revalida a cada tick).
+ */
+export const PAPER_STRATEGY_KINDS = ["signal", "dca", "grid"] as const;
+export type PaperStrategyKind = (typeof PAPER_STRATEGY_KINDS)[number];
+
+/** Ordem de segurança do DCA: compra limitada a `-priceDeviationPct` do VWAP. */
+export interface PaperDcaSafetyOrder {
+  readonly priceDeviationPct: number;
+  readonly sizeMultiplier: number;
+}
 
 /** Definição validada, serializada em `paper_strategy_versions.definition`. */
 export interface PaperStrategyDefinition {
@@ -114,6 +129,21 @@ export interface PaperStrategyDefinition {
   readonly indicators: readonly PaperIndicatorRef[];
   readonly entry: PaperRuleGroup;
   readonly exit: PaperRuleGroup;
+  readonly kind?: PaperStrategyKind;
+  /** TP/SL em % sobre o custo/VWAP; decisão no close, execução no próximo open. */
+  readonly takeProfitPct?: number;
+  readonly stopLossPct?: number;
+  /** DCA: ordem base em USDT e escada de safety orders. */
+  readonly baseOrderUsdt?: number;
+  readonly safetyOrders?: readonly PaperDcaSafetyOrder[];
+  /** GRID: faixa, nº de linhas (rungs = linhas - 1) e tamanho por nível. */
+  readonly lowerPrice?: number;
+  readonly upperPrice?: number;
+  readonly gridLevels?: number;
+  readonly spacingType?: "arithmetic" | "geometric";
+  readonly orderSizeUsdt?: number;
+  /** GRID: "flat" começa sem posição; "market_buy" compra no 1º close avaliado. */
+  readonly initialPosition?: "flat" | "market_buy";
 }
 
 export interface PaperIndicatorRef {

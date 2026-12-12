@@ -528,15 +528,25 @@ export const paperPlugin: Plugin<PaperRouteOptions> = {
           throw new NotFoundError("strategy_not_found", "Strategy not found");
         }
         const payload = request.payload as CreatePaperStrategyVersionPayload;
+        // Normaliza antes de validar: o que é persistido é o que foi validado
+        // (kind carimbado muda a validação de TP/SL de legado para explícito).
+        // Só omissão (undefined) ganha default; null explícito vai ao validator.
+        const normalizedDefinition = {
+          ...payload.definition,
+          kind:
+            payload.definition.kind === undefined
+              ? "signal"
+              : payload.definition.kind,
+        };
         if (
-          Buffer.byteLength(JSON.stringify(payload.definition), "utf8") >
+          Buffer.byteLength(JSON.stringify(normalizedDefinition), "utf8") >
           MAX_DEFINITION_BYTES
         ) {
           throw new ValidationError("Strategy definition too large", [
             { path: "definition", type: "definition_too_large" },
           ]);
         }
-        const errors = validatePaperStrategyDefinition(payload.definition);
+        const errors = validatePaperStrategyDefinition(normalizedDefinition);
         if (errors.length > 0) {
           throw new ValidationError(
             "Strategy definition validation failed",
@@ -547,7 +557,10 @@ export const paperPlugin: Plugin<PaperRouteOptions> = {
           );
         }
         const version = await strategies.addVersion(owner, strategyId, {
-          definition: payload.definition,
+          // Fronteira legado/novo (ADR-0015): versão salva a partir de agora
+          // sempre sai com `kind` explícito; ausência dele nas linhas antigas
+          // significa semântica pré-TP/SL no validator e no engine.
+          definition: normalizedDefinition,
           indicatorSetVersion: INDICATOR_SET_VERSION,
         });
         if (version === undefined) {
@@ -818,6 +831,7 @@ export const paperPlugin: Plugin<PaperRouteOptions> = {
                   type: order.type,
                   asset: order.asset,
                   quantity: fill.quantity,
+                  limitPrice: order.limitPrice ?? null,
                   idempotencyKey: `engine:${order.id}`,
                   decidedCandle: order.decidedCandle,
                 },

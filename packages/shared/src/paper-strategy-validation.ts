@@ -6,14 +6,17 @@
  */
 
 import { PAPER_CANDLE_INTERVALS } from "./market.js";
+import { calcGridLines } from "./paper-grid.js";
 import {
   PAPER_GROUP_OPERATORS,
   PAPER_INDICATOR_SPECS,
   PAPER_INDICATOR_TYPES,
   PAPER_PRICE_FIELDS,
   PAPER_RULE_OPERATORS,
+  PAPER_STRATEGY_KINDS,
   PAPER_STRATEGY_LIMITS,
   type PaperIndicatorType,
+  type PaperStrategyKind,
 } from "./paper-strategy.js";
 
 export type PaperStrategyErrorCode =
@@ -398,6 +401,188 @@ function validateGroup(
   });
 }
 
+function positivePct(
+  value: unknown,
+  path: string,
+  errors: Errors,
+  max = Number.POSITIVE_INFINITY,
+): value is number {
+  if (!isFiniteNumber(value) || value <= 0 || value > max) {
+    error(errors, path, "invalid_param", `must be a number in (0, ${max}]`);
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Campos por kind (TP/SL, DCA, GRID); regras de entrada/saída só no signal.
+ * Sem `kind` explícito a definição é legada: TP/SL são ignorados (o engine
+ * antigo os ignorava) — novas versões saem do save sempre com `kind`.
+ */
+function validateKindExtras(
+  input: Record<string, unknown>,
+  kind: PaperStrategyKind,
+  errors: Errors,
+  legacy: boolean,
+): void {
+  if (!legacy && input.stopLossPct !== undefined) {
+    positivePct(input.stopLossPct, "stopLossPct", errors, 100);
+  }
+  if (kind === "signal") {
+    if (!legacy && input.takeProfitPct !== undefined) {
+      positivePct(input.takeProfitPct, "takeProfitPct", errors);
+    }
+    return;
+  }
+  if (kind === "dca") {
+    if (!isFiniteNumber(input.baseOrderUsdt) || input.baseOrderUsdt <= 0) {
+      error(errors, "baseOrderUsdt", "invalid_param", "must be > 0");
+    }
+    positivePct(input.takeProfitPct, "takeProfitPct", errors);
+    const orders = input.safetyOrders;
+    if (!Array.isArray(orders)) {
+      error(errors, "safetyOrders", "invalid_param", "must be an array");
+      return;
+    }
+    if (orders.length > PAPER_STRATEGY_LIMITS.maxSafetyOrders) {
+      error(
+        errors,
+        "safetyOrders",
+        "invalid_param",
+        `at most ${PAPER_STRATEGY_LIMITS.maxSafetyOrders} safety orders`,
+      );
+    }
+    let prevDeviation = 0;
+    orders
+      .slice(0, PAPER_STRATEGY_LIMITS.maxSafetyOrders + 1)
+      .forEach((raw, i) => {
+        const path = `safetyOrders[${i}]`;
+        if (!isRecord(raw)) {
+          error(
+            errors,
+            path,
+            "invalid_param",
+            "safety order must be an object",
+          );
+          return;
+        }
+        const dev = raw.priceDeviationPct;
+        if (!isFiniteNumber(dev) || dev <= prevDeviation || dev >= 100) {
+          error(
+            errors,
+            `${path}.priceDeviationPct`,
+            "invalid_param",
+            "must be strictly increasing and in (0, 100)",
+          );
+        } else {
+          prevDeviation = dev;
+        }
+        const mult = raw.sizeMultiplier;
+        if (!isFiniteNumber(mult) || mult < 1 || mult > 10) {
+          error(
+            errors,
+            `${path}.sizeMultiplier`,
+            "invalid_param",
+            "must be between 1 and 10",
+          );
+        }
+      });
+    // Invariante (OpenTrader `ZDcaBotSettingsRefine`): o SL fica abaixo da
+    // safety order mais distante, senão fecha a posição antes dela existir.
+    if (
+      isFiniteNumber(input.stopLossPct) &&
+      prevDeviation > 0 &&
+      input.stopLossPct <= prevDeviation
+    ) {
+      error(
+        errors,
+        "stopLossPct",
+        "invalid_param",
+        "stopLossPct must exceed the largest safety deviation",
+      );
+    }
+    return;
+  }
+  // grid
+  const lowerOk = isFiniteNumber(input.lowerPrice) && input.lowerPrice > 0;
+  if (!lowerOk) error(errors, "lowerPrice", "invalid_param", "must be > 0");
+  if (!isFiniteNumber(input.upperPrice) || input.upperPrice <= 0) {
+    error(errors, "upperPrice", "invalid_param", "must be > 0");
+  } else if (lowerOk && input.upperPrice <= (input.lowerPrice as number)) {
+    error(errors, "upperPrice", "invalid_param", "must exceed lowerPrice");
+  }
+  const levels = input.gridLevels;
+  if (
+    !isFiniteNumber(levels) ||
+    !Number.isInteger(levels) ||
+    levels < 2 ||
+    levels > PAPER_STRATEGY_LIMITS.maxGridLevels
+  ) {
+    error(
+      errors,
+      "gridLevels",
+      "invalid_param",
+      `must be an integer in [2, ${PAPER_STRATEGY_LIMITS.maxGridLevels}]`,
+    );
+  }
+  if (input.spacingType !== "arithmetic" && input.spacingType !== "geometric") {
+    error(
+      errors,
+      "spacingType",
+      "invalid_param",
+      "must be arithmetic or geometric",
+    );
+  }
+  if (!isFiniteNumber(input.orderSizeUsdt) || input.orderSizeUsdt <= 0) {
+    error(errors, "orderSizeUsdt", "invalid_param", "must be > 0");
+  }
+  if (
+    input.initialPosition !== undefined &&
+    input.initialPosition !== "flat" &&
+    input.initialPosition !== "market_buy"
+  ) {
+    error(
+      errors,
+      "initialPosition",
+      "invalid_param",
+      "must be flat or market_buy",
+    );
+  }
+  // Linhas quantizadas são as que executam: faixa que colapsa no arredondamento
+  // de 8 casas (zero ou duplicada) é inválida já no save, não só no replay.
+  const levelsOk =
+    isFiniteNumber(levels) &&
+    Number.isInteger(levels) &&
+    levels >= 2 &&
+    levels <= PAPER_STRATEGY_LIMITS.maxGridLevels;
+  const upperOk =
+    isFiniteNumber(input.upperPrice) &&
+    lowerOk &&
+    input.upperPrice > (input.lowerPrice as number);
+  const spacingOk =
+    input.spacingType === "arithmetic" || input.spacingType === "geometric";
+  if (lowerOk && upperOk && levelsOk && spacingOk) {
+    const lines = calcGridLines(
+      input.lowerPrice as number,
+      input.upperPrice as number,
+      levels as number,
+      input.spacingType as "arithmetic" | "geometric",
+    );
+    const bad = lines.some(
+      (line, i) =>
+        !Number.isFinite(line) || line <= 0 || (i > 0 && line <= lines[i - 1]!),
+    );
+    if (bad) {
+      error(
+        errors,
+        "gridLevels",
+        "invalid_param",
+        "quantized grid lines must be positive and strictly increasing",
+      );
+    }
+  }
+}
+
 /**
  * @param {unknown} input - JSON de estratégia (HTTP ou banco).
  * @returns {PaperStrategyError[]} Erros por campo; vazio quando válida.
@@ -417,9 +602,55 @@ export function validatePaperStrategyDefinition(
   }
   validateAssets(input.assets, errors);
   validateInterval(input.interval, errors);
-  const types = validateIndicators(input.indicators, errors);
+  // Ausente = signal (definições antigas sem `kind` continuam válidas).
+  let kind: PaperStrategyKind = "signal";
+  if (input.kind !== undefined) {
+    if (
+      typeof input.kind === "string" &&
+      (PAPER_STRATEGY_KINDS as readonly string[]).includes(input.kind)
+    ) {
+      kind = input.kind as PaperStrategyKind;
+    } else {
+      error(errors, "kind", "invalid_definition", "unknown strategy kind");
+    }
+  }
+  validateKindExtras(input, kind, errors, input.kind === undefined);
+  // DCA/GRID podem omitir indicadores; no signal continuam obrigatórios.
+  const types =
+    input.indicators === undefined && kind !== "signal"
+      ? new Map<string, PaperIndicatorType>()
+      : validateIndicators(input.indicators, errors);
   const state: GroupState = { count: 0, limitReported: false, visited: 0 };
-  validateGroup(input.entry, "entry", 1, types, state, errors);
-  validateGroup(input.exit, "exit", 1, types, state, errors);
+  if (kind === "signal") {
+    validateGroup(input.entry, "entry", 1, types, state, errors);
+    validateGroup(input.exit, "exit", 1, types, state, errors);
+  } else if (kind === "dca") {
+    // DCA: exit não é usado pelo planner e é ignorado. Entry omitido ou com
+    // conditions vazio = entrada incondicional; fornecido e malformado =
+    // erro no save (não no replay). GRID ignora entry/exit por completo.
+    if (input.entry !== undefined) {
+      if (!isRecord(input.entry)) {
+        error(
+          errors,
+          "entry",
+          "invalid_rule_group",
+          "entry must be a rule group when supplied",
+        );
+      } else if (input.entry.conditions !== undefined) {
+        if (!Array.isArray(input.entry.conditions)) {
+          error(
+            errors,
+            "entry.conditions",
+            "invalid_rule_group",
+            "conditions must be an array when supplied",
+          );
+        } else if (input.entry.conditions.length > 0) {
+          validateGroup(input.entry, "entry", 1, types, state, errors);
+        }
+      }
+      // Record sem `conditions` (ex.: {}) = entrada incondicional, como o
+      // planner já tratava antes desta validação existir.
+    }
+  }
   return errors;
 }

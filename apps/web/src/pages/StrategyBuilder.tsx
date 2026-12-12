@@ -30,6 +30,8 @@ import RuleGroupEditor from "../components/RuleGroupEditor.tsx";
 import {
   PAPER_ASSET_CANDIDATES,
   defaultDefinition,
+  defaultDcaDefinition,
+  defaultGridDefinition,
   formatApiError,
   formatTimestamp,
   isAbortError,
@@ -51,6 +53,41 @@ const INTERVAL_MS: Record<PaperCandleInterval, number> = {
 };
 const MAX_CANDLES = 720;
 
+type SafetyOrder = { priceDeviationPct: number; sizeMultiplier: number };
+
+function formatSafetyOrders(
+  orders: readonly SafetyOrder[] | undefined,
+): string {
+  return (orders ?? [])
+    .map((s) => `${s.priceDeviationPct}:${s.sizeMultiplier}`)
+    .join(",");
+}
+
+/** Parseia segmentos válidos; `invalid` marca segmento não-vazio malformado. */
+function parseSafetyDraft(text: string): {
+  orders: SafetyOrder[];
+  invalid: boolean;
+} {
+  const orders: SafetyOrder[] = [];
+  let invalid = false;
+  for (const part of text.split(",").map((p) => p.trim())) {
+    if (part === "") continue;
+    const [d, m] = part.split(":");
+    const priceDeviationPct = Number(d);
+    const sizeMultiplier = Number(m);
+    if (
+      Number.isFinite(priceDeviationPct) &&
+      Number.isFinite(sizeMultiplier) &&
+      m !== undefined
+    ) {
+      orders.push({ priceDeviationPct, sizeMultiplier });
+    } else {
+      invalid = true;
+    }
+  }
+  return { orders, invalid };
+}
+
 function toLocalInput(date: Date): string {
   const pad = (n: number) => String(n).padStart(2, "0");
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
@@ -70,6 +107,8 @@ export default function StrategyBuilder(): JSX.Element {
   const [definition, setDefinition] = useState<PaperStrategyDefinition | null>(
     null,
   );
+  const [safetyDraft, setSafetyDraft] = useState("");
+  const [safetyDraftInvalid, setSafetyDraftInvalid] = useState(false);
   const [currentVersion, setCurrentVersion] =
     useState<PaperStrategyVersionDto | null>(null);
   const [loadError, setLoadError] = useState<ApiError | null>(null);
@@ -118,7 +157,58 @@ export default function StrategyBuilder(): JSX.Element {
         if (!alive) return;
         const latest = items.at(-1);
         setCurrentVersion(latest ?? null);
-        setDefinition(latest?.definition ?? defaultDefinition());
+        // Versões mínimas DCA/GRID podem omitir indicators/entry/exit (o
+        // validator aceita); preencher defaults para os editors não quebrarem.
+        const fallback = defaultDefinition();
+        const loaded = latest?.definition;
+        // Normalização editor-safe: DCA sem entry continua incondicional
+        // (grupo vazio, nunca a crossover do signal) e valores não-grupo que
+        // o validator aceita para kinds que os ignoram viram grupo vazio.
+        const validGroup = (value: unknown): boolean =>
+          typeof value === "object" &&
+          value !== null &&
+          Array.isArray((value as { conditions?: unknown }).conditions);
+        const emptyGroup = { op: "and", conditions: [] } as const;
+        const loadedKind = loaded?.kind ?? "signal";
+        // Legado sem kind: TP/SL foram ignorados até aqui; o rascunho vira
+        // signal explícito ao salvar — não carregar os percentuais velhos
+        // (podem ser inválidos ou ativar TP/SL sem o usuário pedir).
+        const {
+          kind: _legacyKind,
+          takeProfitPct: _legacyTp,
+          stopLossPct: _legacySl,
+          ...loadedRest
+        } = loaded ?? ({} as PaperStrategyDefinition);
+        const baseLoaded = (
+          loaded !== undefined && loaded.kind === undefined
+            ? loadedRest
+            : loaded
+        ) as PaperStrategyDefinition;
+        setDefinition(
+          loaded
+            ? {
+                ...baseLoaded,
+                indicators: Array.isArray(loaded.indicators)
+                  ? loaded.indicators
+                  : [],
+                entry: validGroup(loaded.entry)
+                  ? loaded.entry
+                  : loadedKind === "signal"
+                    ? fallback.entry
+                    : emptyGroup,
+                exit: validGroup(loaded.exit)
+                  ? loaded.exit
+                  : loadedKind === "signal"
+                    ? fallback.exit
+                    : emptyGroup,
+              }
+            : fallback,
+        );
+        // safetyOrders legado pode ser qualquer lixo ignorado: só DCA lê.
+        setSafetyDraft(
+          loadedKind === "dca" ? formatSafetyOrders(loaded?.safetyOrders) : "",
+        );
+        setSafetyDraftInvalid(false);
       })
       .catch((err: unknown) => {
         if (alive && !isAbortError(err)) setLoadError(err as ApiError);
@@ -183,6 +273,13 @@ export default function StrategyBuilder(): JSX.Element {
 
   const saveVersion = async () => {
     setActionError(null);
+    if (definition.kind === "dca" && parseSafetyDraft(safetyDraft).invalid) {
+      setSafetyDraftInvalid(true);
+      setActionError(
+        "Safety orders: check the deviation%:multiplier list before saving.",
+      );
+      return;
+    }
     try {
       const saved = await dispatch(
         createVersion({ strategyId, definition }),
@@ -309,6 +406,153 @@ export default function StrategyBuilder(): JSX.Element {
               <MenuItem value="1d">1 day</MenuItem>
             </TextField>
 
+            <TextField
+              select
+              label="Strategy kind"
+              value={definition.kind ?? "signal"}
+              onChange={(e) => {
+                const kind = e.target.value as PaperStrategyDefinition["kind"];
+                const base =
+                  kind === "dca"
+                    ? defaultDcaDefinition()
+                    : kind === "grid"
+                      ? defaultGridDefinition()
+                      : defaultDefinition();
+                // Troca de kind = rascunho novo do kind: só assets/interval
+                // sobrevivem (stopLossPct de DCA não vaza para GRID).
+                setDefinition({
+                  ...base,
+                  kind,
+                  assets: definition.assets,
+                  interval: definition.interval,
+                });
+                setSafetyDraft(formatSafetyOrders(base.safetyOrders));
+                setSafetyDraftInvalid(false);
+              }}
+              size="small"
+              sx={{ maxWidth: 220 }}
+            >
+              <MenuItem value="signal">Signal rules (+ TP/SL)</MenuItem>
+              <MenuItem value="dca">DCA (base + safety orders)</MenuItem>
+              <MenuItem value="grid">GRID (range ladder)</MenuItem>
+            </TextField>
+
+            {(() => {
+              const num = (
+                label: string,
+                key:
+                  | "takeProfitPct"
+                  | "stopLossPct"
+                  | "baseOrderUsdt"
+                  | "lowerPrice"
+                  | "upperPrice"
+                  | "gridLevels"
+                  | "orderSizeUsdt",
+              ) => (
+                <TextField
+                  key={label}
+                  label={label}
+                  type="number"
+                  size="small"
+                  sx={{ maxWidth: 200 }}
+                  value={definition[key] ?? ""}
+                  onChange={(e) => {
+                    const v =
+                      e.target.value === ""
+                        ? undefined
+                        : Number(e.target.value);
+                    setDefinition({ ...definition, [key]: v });
+                  }}
+                />
+              );
+              const kind = definition.kind ?? "signal";
+              return (
+                <Stack direction="row" spacing={1.5} sx={{ flexWrap: "wrap" }}>
+                  {kind !== "grid" && num("Take profit %", "takeProfitPct")}
+                  {num("Stop loss %", "stopLossPct")}
+                  {kind === "dca" && num("Base order USDT", "baseOrderUsdt")}
+                  {kind === "dca" && (
+                    <TextField
+                      label="Safety orders (deviation%:multiplier, comma-sep)"
+                      size="small"
+                      sx={{ minWidth: 320 }}
+                      value={safetyDraft}
+                      error={safetyDraftInvalid}
+                      helperText={
+                        safetyDraftInvalid
+                          ? "Some entries are not deviation%:multiplier"
+                          : undefined
+                      }
+                      onChange={(e) => {
+                        // Rascunho local: texto incompleto (ex.: vírgula no
+                        // fim) fica visível; segmentos válidos já vão para a
+                        // definição para o Save não perder o que foi digitado.
+                        setSafetyDraft(e.target.value);
+                        const parsed = parseSafetyDraft(e.target.value);
+                        setSafetyDraftInvalid(parsed.invalid);
+                        setDefinition({
+                          ...definition,
+                          safetyOrders: parsed.orders,
+                        });
+                      }}
+                      onBlur={() => {
+                        const parsed = parseSafetyDraft(safetyDraft);
+                        setSafetyDraftInvalid(parsed.invalid);
+                        if (!parsed.invalid) {
+                          setDefinition({
+                            ...definition,
+                            safetyOrders: parsed.orders,
+                          });
+                        }
+                      }}
+                    />
+                  )}
+                  {kind === "grid" && num("Lower price", "lowerPrice")}
+                  {kind === "grid" && num("Upper price", "upperPrice")}
+                  {kind === "grid" && num("Grid levels", "gridLevels")}
+                  {kind === "grid" && num("Order size USDT", "orderSizeUsdt")}
+                  {kind === "grid" && (
+                    <TextField
+                      select
+                      label="Spacing"
+                      size="small"
+                      sx={{ maxWidth: 180 }}
+                      value={definition.spacingType ?? "arithmetic"}
+                      onChange={(e) =>
+                        setDefinition({
+                          ...definition,
+                          spacingType: e.target.value as
+                            "arithmetic" | "geometric",
+                        })
+                      }
+                    >
+                      <MenuItem value="arithmetic">Arithmetic</MenuItem>
+                      <MenuItem value="geometric">Geometric</MenuItem>
+                    </TextField>
+                  )}
+                  {kind === "grid" && (
+                    <TextField
+                      select
+                      label="Initial position"
+                      size="small"
+                      sx={{ maxWidth: 180 }}
+                      value={definition.initialPosition ?? "flat"}
+                      onChange={(e) =>
+                        setDefinition({
+                          ...definition,
+                          initialPosition: e.target.value as
+                            "flat" | "market_buy",
+                        })
+                      }
+                    >
+                      <MenuItem value="flat">Flat</MenuItem>
+                      <MenuItem value="market_buy">Market buy</MenuItem>
+                    </TextField>
+                  )}
+                </Stack>
+              );
+            })()}
+
             <IndicatorEditor
               indicators={definition.indicators}
               onChange={(indicators) =>
@@ -316,19 +560,23 @@ export default function StrategyBuilder(): JSX.Element {
               }
             />
 
-            <RuleGroupEditor
-              title="Entry rules"
-              group={definition.entry}
-              indicators={definition.indicators}
-              onChange={(entry) => setDefinition({ ...definition, entry })}
-            />
+            {(definition.kind ?? "signal") !== "grid" && (
+              <RuleGroupEditor
+                title="Entry rules"
+                group={definition.entry}
+                indicators={definition.indicators}
+                onChange={(entry) => setDefinition({ ...definition, entry })}
+              />
+            )}
 
-            <RuleGroupEditor
-              title="Exit rules"
-              group={definition.exit}
-              indicators={definition.indicators}
-              onChange={(exit) => setDefinition({ ...definition, exit })}
-            />
+            {(definition.kind ?? "signal") === "signal" && (
+              <RuleGroupEditor
+                title="Exit rules"
+                group={definition.exit}
+                indicators={definition.indicators}
+                onChange={(exit) => setDefinition({ ...definition, exit })}
+              />
+            )}
 
             {errors.length > 0 ? (
               <Alert severity="error">
