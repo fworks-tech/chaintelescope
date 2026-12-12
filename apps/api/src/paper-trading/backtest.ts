@@ -417,7 +417,9 @@ export function runPaperBacktest(
     label: string,
     gridIndex?: number,
   ): boolean {
-    const price = quantizeDown(limitPrice);
+    // Preço já quantizado no call site (linhas/DCA): quantizar de novo não é
+    // idempotente em float e gravaria fill abaixo do low testado.
+    const price = limitPrice;
     const quantity = quantizeDown(
       Math.min(spendUsdt, cash) / (price * (1 + feeRate)),
     );
@@ -456,7 +458,7 @@ export function runPaperBacktest(
     timestamp: string,
     label: string,
   ): void {
-    const price = quantizeDown(limitPrice);
+    const price = limitPrice;
     const notional = lot.quantity * price;
     const fee = notional * feeRate;
     const proceeds = notional - fee;
@@ -494,30 +496,59 @@ export function runPaperBacktest(
   const dcaCycleClosedAt = new Map<string, string>();
 
   for (const timestamp of timeline) {
-    for (const asset of assets) {
-      const candleIndex = indexAt.get(asset)!.get(timestamp);
-      if (candleIndex === undefined) continue;
-      const candle = candles.get(asset)![candleIndex]!;
-      lastClose.set(asset, candle.close);
-      if (
-        evaluateFromMs !== undefined &&
-        Date.parse(timestamp) < evaluateFromMs
-      ) {
-        continue;
-      }
+    const warmup =
+      evaluateFromMs !== undefined && Date.parse(timestamp) < evaluateFromMs;
+    const candleAt = (asset: string) => {
+      const index = indexAt.get(asset)!.get(timestamp);
+      return index === undefined
+        ? undefined
+        : { index, candle: candles.get(asset)![index]! };
+    };
+    const scheduledByAsset = new Map<string, readonly PendingOrder[]>();
 
-      // 1) Market pendings decididas em candle anterior, no open deste.
+    // Fase 1 (open): todas as pendings de mercado decididas antes executam
+    // no open, em todos os ativos, antes de qualquer fill intrabar.
+    for (const asset of assets) {
+      const at = candleAt(asset);
+      if (at === undefined) continue;
+      lastClose.set(asset, at.candle.close);
+      if (warmup) continue;
       const scheduled = pending.get(asset)!;
       pending.set(asset, []);
+      scheduledByAsset.set(asset, scheduled);
       for (const intent of scheduled) {
-        if (intent.side === "buy") buyMarket(asset, intent, candle, timestamp);
-        else sellMarket(asset, intent, candle, timestamp);
+        if (intent.side === "buy")
+          buyMarket(asset, intent, at.candle, timestamp);
+        else sellMarket(asset, intent, at.candle, timestamp);
       }
+    }
 
-      const lotsAtStart = [...lotsOf(asset)];
+    // Fase 2 (intrabar): limites resting (GRID rungs/TP, safety orders DCA).
+    for (const asset of assets) {
+      const at = candleAt(asset);
+      if (at === undefined || warmup) continue;
+      const { candle } = at;
 
-      // 2) Limits resting: GRID (TP por rung, depois compras) e safety orders.
       if (kind === "grid") {
+        // Seed-first: `market_buy` é decidido antes dos limites do primeiro
+        // candle avaliado. O spend do seed não é reservado — um toque de rung
+        // no mesmo candle pode reduzir o caixa do seed no open seguinte
+        // (cash-cap em buyMarket); documentado no ADR-0015.
+        if (def.initialPosition === "market_buy" && !seeded.has(asset)) {
+          seeded.add(asset);
+          let rung = 0;
+          gridLines.forEach((line, i) => {
+            if (line <= candle.close && i < gridLines.length - 1) rung = i;
+          });
+          pending.get(asset)!.push({
+            side: "buy",
+            decidedCandle: timestamp,
+            spend: def.orderSizeUsdt!,
+            label: "grid-seed",
+            gridIndex: rung,
+          });
+        }
+        const lotsAtStart = [...lotsOf(asset)];
         const heldRungs = new Set(
           lotsAtStart.flatMap((l) =>
             l.gridIndex !== undefined ? [l.gridIndex] : [],
@@ -547,29 +578,38 @@ export function runPaperBacktest(
             );
           }
         }
-      } else if (kind === "dca" && lotsAtStart.length > 0) {
-        const { vwap } = aggregate(lotsAtStart);
-        const filled = new Set(lotsAtStart.map((l) => l.label));
-        (def.safetyOrders ?? []).forEach((so, i) => {
-          if (filled.has(`so:${i}`)) return;
-          const limit = quantizeDown(vwap * (1 - so.priceDeviationPct / 100));
-          if (limit > 0 && limitFillPrice("buy", limit, candle) !== null) {
-            buyLimit(
-              asset,
-              limit,
-              def.baseOrderUsdt! * so.sizeMultiplier,
-              timestamp,
-              `so:${i}`,
-            );
-          }
-        });
+      } else if (kind === "dca") {
+        const lotsAtStart = [...lotsOf(asset)];
+        if (lotsAtStart.length > 0) {
+          const { vwap } = aggregate(lotsAtStart);
+          const filled = new Set(lotsAtStart.map((l) => l.label));
+          (def.safetyOrders ?? []).forEach((so, i) => {
+            if (filled.has(`so:${i}`)) return;
+            const limit = quantizeDown(vwap * (1 - so.priceDeviationPct / 100));
+            if (limit > 0 && limitFillPrice("buy", limit, candle) !== null) {
+              buyLimit(
+                asset,
+                limit,
+                def.baseOrderUsdt! * so.sizeMultiplier,
+                timestamp,
+                `so:${i}`,
+              );
+            }
+          });
+        }
       }
+    }
 
-      // 3) Decisões no close: geram market no próximo candle. SL vence TP.
+    // Fase 3 (close): decisões geram market no próximo candle. SL vence TP.
+    for (const asset of assets) {
+      const at = candleAt(asset);
+      if (at === undefined || warmup) continue;
+      const { candle, index: candleIndex } = at;
       const signal = signals.get(asset)!;
       const lots = lotsOf(asset);
       const holding = lots.length > 0;
       const queue = pending.get(asset)!;
+      const scheduled = scheduledByAsset.get(asset) ?? [];
       const touchExit = (label: "sl" | "tp"): boolean => {
         if (!holding) return false;
         const { vwap } = aggregate(lots);
@@ -622,22 +662,6 @@ export function runPaperBacktest(
           }
         }
       } else if (kind === "grid") {
-        if (!seeded.has(asset)) {
-          seeded.add(asset);
-          if (def.initialPosition === "market_buy" && !holding) {
-            let rung = 0;
-            gridLines.forEach((line, i) => {
-              if (line <= candle.close && i < gridLines.length - 1) rung = i;
-            });
-            queue.push({
-              side: "buy",
-              decidedCandle: timestamp,
-              spend: def.orderSizeUsdt!,
-              label: "grid-seed",
-              gridIndex: rung,
-            });
-          }
-        }
         if (holding && slPct !== undefined) {
           touchExit("sl");
         }

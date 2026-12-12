@@ -257,6 +257,92 @@ describe("validação dos kinds", () => {
   });
 });
 
+describe("fases por timestamp", () => {
+  it("ordem de abertura de B executa antes da safety intrabar de A", () => {
+    const def: PaperStrategyDefinition = {
+      assets: ["BTC", "ETH"],
+      interval: "1h",
+      indicators: [],
+      entry: entryAlways,
+      exit: exitNever,
+      kind: "dca",
+      baseOrderUsdt: 100,
+      takeProfitPct: 50,
+      stopLossPct: 50,
+      safetyOrders: [{ priceDeviationPct: 10, sizeMultiplier: 1 }],
+    };
+    const flat = (i: number) => c(i, 100, 100, 100, 100);
+    const r = runPaperBacktest({
+      definition: def,
+      series: [
+        {
+          asset: "BTC",
+          interval: "1h",
+          candles: [...Array(4).keys()].map((i) =>
+            i === 2 ? c(2, 100, 100, 89, 89) : flat(i),
+          ),
+          gaps: [],
+          stale: false,
+        },
+        {
+          asset: "ETH",
+          interval: "1h",
+          candles: [flat(1), flat(2), flat(3)],
+          gaps: [],
+          stale: false,
+        },
+      ],
+      config: { startingBalance: 300, feeBps: 0, slippageBps: 0 },
+    });
+    const ethBase = r.fills.find((f) => f.asset === "ETH" && f.side === "buy")!;
+    expect(ethBase.price).toBe(100);
+    expect(ethBase.quantity).toBe(1);
+    expect(r.orders.some((o) => o.level === "so:0")).toBe(true);
+  });
+
+  it("seed market_buy não é suprimido por toque de rung no 1º candle", () => {
+    const def: PaperStrategyDefinition = {
+      assets: ["BTC"],
+      interval: "1h",
+      indicators: [],
+      entry: entryAlways,
+      exit: exitNever,
+      kind: "grid",
+      lowerPrice: 90,
+      upperPrice: 110,
+      gridLevels: 3,
+      spacingType: "arithmetic",
+      orderSizeUsdt: 90,
+      initialPosition: "market_buy",
+    };
+    const r = run(def, [c(0, 95, 95, 89, 95), c(1, 95, 95, 95, 95)]);
+    const seed = r.orders.find((o) => o.level === "grid-seed")!;
+    expect(seed.type).toBe("market");
+    expect(r.fills.find((f) => f.orderId === seed.id)?.price).toBe(95);
+  });
+
+  it("fill limit usa exatamente o preço tocado (sem requantizar)", () => {
+    const def: PaperStrategyDefinition = {
+      assets: ["BTC"],
+      interval: "1h",
+      indicators: [],
+      entry: entryAlways,
+      exit: exitNever,
+      kind: "grid",
+      lowerPrice: 0.290000001,
+      upperPrice: 0.31,
+      gridLevels: 2,
+      spacingType: "arithmetic",
+      orderSizeUsdt: 29,
+      initialPosition: "flat",
+    };
+    const r = run(def, [c(0, 0.3, 0.3, 0.29, 0.3)]);
+    const buy = r.orders.find((o) => o.level === "grid:0")!;
+    expect(buy.limitPrice).toBe(0.29);
+    expect(r.fills.find((f) => f.orderId === buy.id)?.price).toBe(0.29);
+  });
+});
+
 describe("compatibilidade de replay", () => {
   it("signal legado sem kind não aplica TP mesmo com campo presente", () => {
     const legacy = { ...signal, kind: undefined, stopLossPct: undefined };
