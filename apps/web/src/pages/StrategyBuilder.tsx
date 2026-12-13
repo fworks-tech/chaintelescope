@@ -169,6 +169,17 @@ export default function StrategyBuilder(): JSX.Element {
           value !== null &&
           Array.isArray((value as { conditions?: unknown }).conditions);
         const emptyGroup = { op: "and", conditions: [] } as const;
+        // Grupo vazio aceito sem `op` (ex.: DCA entry {conditions:[]}) ganha
+        // operador no load — senão a primeira condição adicionada herda a
+        // ausência e o validator rejeita entry.op.
+        const withOp = <T,>(value: T): T => {
+          const group = value as { op?: unknown };
+          return (
+            group.op === "and" || group.op === "or"
+              ? value
+              : { ...(value as object), op: "and" }
+          ) as T;
+        };
         const loadedKind = loaded?.kind ?? "signal";
         // Legado sem kind: TP/SL foram ignorados até aqui; o rascunho vira
         // signal explícito ao salvar — não carregar os percentuais velhos
@@ -188,16 +199,19 @@ export default function StrategyBuilder(): JSX.Element {
           loaded
             ? {
                 ...baseLoaded,
+                // Draft explícito: validação do cliente = a do servidor
+                // (kind carimbado no save), inclusive para TP/SL legados.
+                kind: loadedKind,
                 indicators: Array.isArray(loaded.indicators)
                   ? loaded.indicators
                   : [],
                 entry: validGroup(loaded.entry)
-                  ? loaded.entry
+                  ? withOp(loaded.entry)
                   : loadedKind === "signal"
                     ? fallback.entry
                     : emptyGroup,
                 exit: validGroup(loaded.exit)
-                  ? loaded.exit
+                  ? withOp(loaded.exit)
                   : loadedKind === "signal"
                     ? fallback.exit
                     : emptyGroup,

@@ -413,6 +413,14 @@ describe("fronteiras exatas (float)", () => {
       c(3, 110, 110, 110, 110),
     ]);
     expect(short.orders.some((o) => o.level === "tp")).toBe(false);
+    const oneTickShort = run(signal, [
+      c(0, 100, 100, 100, 100),
+      c(1, 100, 100, 100, 100),
+      c(2, 100, 109.99999999, 100, 109.99999999),
+      c(3, 110, 110, 110, 110),
+    ]);
+    expect(oneTickShort.orders.some((o) => o.level === "tp")).toBe(false);
+    expect(quantizeDown(0.2899999999999)).toBe(0.28999999);
   });
 
   it("safety DCA em tick exato (VWAP 100, -34% = 66) toca com low 66", () => {
@@ -433,7 +441,8 @@ describe("fronteiras exatas (float)", () => {
       c(2, 100, 100, 66, 66),
     ]);
     expect(r.orders.some((o) => o.level === "so:0")).toBe(true);
-    expect(quantizeDown(100 * (1 - 34 / 100))).toBe(66);
+    expect(quantizeDown(100 * (1 - 34 / 100) * (1 + 1e-12))).toBe(66);
+    expect(quantizeDown(100 * (1 - 34 / 100))).toBe(65.99999999);
   });
 
   it("saída limit do seed vende quantidade quantizada em 8 casas", () => {
@@ -454,6 +463,59 @@ describe("fronteiras exatas (float)", () => {
     const r = run(def, [c(0, 3, 3, 3, 3), c(1, 4, 4, 4, 4)]);
     const sell = r.fills.find((f) => f.side === "sell")!;
     expect(sell.quantity).toBe(33.33333333);
+  });
+});
+
+describe("rungs GRID em bordas", () => {
+  it("seed poeira invendável não bloqueia o rung no candle seguinte", () => {
+    const def: PaperStrategyDefinition = {
+      assets: ["BTC"],
+      interval: "1h",
+      indicators: [],
+      entry: entryAlways,
+      exit: exitNever,
+      kind: "grid",
+      lowerPrice: 90,
+      upperPrice: 110,
+      gridLevels: 2,
+      spacingType: "arithmetic",
+      orderSizeUsdt: 0.000001,
+      initialPosition: "market_buy",
+    };
+    const r = run(def, [
+      c(0, 95, 95, 95, 95),
+      c(1, 200, 200, 200, 110),
+      c(2, 89, 89, 89, 89),
+    ]);
+    expect(r.orders.some((o) => o.level === "grid:0")).toBe(true);
+  });
+
+  it("rung vendido por SL no open não recompra no mesmo candle", () => {
+    const def: PaperStrategyDefinition = {
+      assets: ["BTC"],
+      interval: "1h",
+      indicators: [],
+      entry: entryAlways,
+      exit: exitNever,
+      kind: "grid",
+      lowerPrice: 90,
+      upperPrice: 100,
+      gridLevels: 2,
+      spacingType: "arithmetic",
+      orderSizeUsdt: 90,
+      initialPosition: "flat",
+      stopLossPct: 10,
+    };
+    const r = run(def, [
+      c(0, 90, 90, 90, 90),
+      c(1, 90, 90, 80, 80),
+      c(2, 80, 80, 80, 80),
+      c(3, 80, 80, 80, 80),
+    ]);
+    const buysAt2 = r.fills.filter(
+      (f) => f.side === "buy" && f.candleTs === ts(2),
+    );
+    expect(buysAt2).toHaveLength(0);
   });
 });
 

@@ -821,35 +821,31 @@ export const paperPlugin: Plugin<PaperRouteOptions> = {
             const fillByOrder = new Map(
               result.fills.map((fill) => [fill.orderId, fill]),
             );
-            for (const order of result.orders) {
-              const fill = fillByOrder.get(order.id)!;
-              const { order: placed } = await txLedger.placeOrder(
-                owner,
-                run.id,
-                {
-                  side: order.side,
-                  type: order.type,
-                  asset: order.asset,
-                  quantity: fill.quantity,
-                  limitPrice: order.limitPrice ?? null,
-                  idempotencyKey: `engine:${order.id}`,
-                  decidedCandle: order.decidedCandle,
-                },
-              );
-              await txLedger.recordFill(owner, placed.id, {
-                asset: fill.asset,
-                quantity: fill.quantity,
-                price: fill.price,
-                fee: fill.fee,
-                candleTs: fill.candleTs,
-              });
-              await txLedger.setOrderStatus(
-                owner,
-                placed.id,
-                "pending",
-                "filled",
-              );
-            }
+            await txLedger.recordFilledOrders(
+              owner,
+              run.id,
+              result.orders.map((order) => {
+                const fill = fillByOrder.get(order.id)!;
+                return {
+                  order: {
+                    side: order.side,
+                    type: order.type,
+                    asset: order.asset,
+                    quantity: fill.quantity,
+                    limitPrice: order.limitPrice ?? null,
+                    idempotencyKey: `engine:${order.id}`,
+                    decidedCandle: order.decidedCandle,
+                  },
+                  fill: {
+                    asset: fill.asset,
+                    quantity: fill.quantity,
+                    price: fill.price,
+                    fee: fill.fee,
+                    candleTs: fill.candleTs,
+                  },
+                };
+              }),
+            );
             await txLedger.setCash(owner, run.id, result.cash);
             for (const [asset, quantity] of Object.entries(result.holdings)) {
               await txLedger.setHolding(owner, run.id, asset, quantity);

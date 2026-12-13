@@ -462,7 +462,14 @@ export function runPaperBacktest(
     // Quantidade executada quantizada (ADR-0016); o resíduo < 1e-8 é poeira
     // abaixo da precisão do ledger e é descartado (lote sai inteiro).
     const quantity = quantizeDown(lot.quantity);
-    if (quantity <= 0) return;
+    if (quantity <= 0) {
+      // Poeira invendável (<1e-8): write-off sem fill — libera o rung.
+      positions.set(
+        asset,
+        lotsOf(asset).filter((l) => l !== lot),
+      );
+      return;
+    }
     const notional = quantity * price;
     const fee = notional * feeRate;
     const proceeds = notional - fee;
@@ -509,6 +516,7 @@ export function runPaperBacktest(
         : { index, candle: candles.get(asset)![index]! };
     };
     const scheduledByAsset = new Map<string, readonly PendingOrder[]>();
+    const soldAtOpenRungs = new Set<string>();
 
     // Fase 1 (open): todas as pendings de mercado decididas antes executam
     // no open, em todos os ativos, antes de qualquer fill intrabar.
@@ -520,6 +528,16 @@ export function runPaperBacktest(
       const scheduled = pending.get(asset)!;
       pending.set(asset, []);
       scheduledByAsset.set(asset, scheduled);
+      // Rungs vendidos neste open (SL) ficam fechados neste candle: a fase
+      // intrabar não pode recomprar o rung que acabou de sair.
+      for (const intent of scheduled) {
+        if (intent.side === "sell") {
+          for (const lot of intent.lots ?? []) {
+            if (lot.gridIndex !== undefined)
+              soldAtOpenRungs.add(`${asset}:${lot.gridIndex}`);
+          }
+        }
+      }
       for (const intent of scheduled) {
         if (intent.side === "buy")
           buyMarket(asset, intent, at.candle, timestamp);
@@ -558,6 +576,10 @@ export function runPaperBacktest(
             l.gridIndex !== undefined ? [l.gridIndex] : [],
           ),
         );
+        for (const key of soldAtOpenRungs) {
+          if (key.startsWith(`${asset}:`))
+            heldRungs.add(Number(key.slice(asset.length + 1)));
+        }
         for (const lot of lotsAtStart) {
           if (
             lot.gridIndex === undefined ||
@@ -596,7 +618,11 @@ export function runPaperBacktest(
           const filled = new Set(lotsAtStart.map((l) => l.label));
           (def.safetyOrders ?? []).forEach((so, i) => {
             if (filled.has(`so:${i}`)) return;
-            const limit = quantizeDown(vwap * (1 - so.priceDeviationPct / 100));
+            // Tolerância só deste cálculo: 100*(1-34%) = 65.99999999999999
+            // deve quantizar para 66, não para um tick abaixo.
+            const limit = quantizeDown(
+              vwap * (1 - so.priceDeviationPct / 100) * (1 + 1e-12),
+            );
             if (limit > 0 && limitFillPrice("buy", limit, candle) !== null) {
               buyLimit(
                 asset,
@@ -626,7 +652,7 @@ export function runPaperBacktest(
         const { vwap } = aggregate(lots);
         // Tolerância relativa: alvo exato tocado não pode perder por erro de
         // float (100 * 1.1 = 110.00000000000001 > high 110).
-        const within = (target: number) => target * 1e-9;
+        const within = (target: number) => target * 1e-12;
         const slTarget = slPct === undefined ? null : vwap * (1 - slPct / 100);
         const tpTarget = tpPct === undefined ? null : vwap * (1 + tpPct / 100);
         const sl =

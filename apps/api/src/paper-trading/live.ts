@@ -65,6 +65,8 @@ export interface LiveCheckpointState {
   readonly candles: Readonly<Record<string, readonly PaperCandle[]>>;
   /** Último candle processado por ativo (cursor do fetch incremental). */
   readonly lastCandleAt: Readonly<Record<string, string>>;
+  /** Fronteira comum já commitada: fills até aqui não são reemitidos. */
+  readonly processedThrough?: string;
 }
 
 /** Pausa o run sem avançar o checkpoint (dado falho/stale). */
@@ -455,6 +457,7 @@ export class PaperLiveRunner {
     });
 
     const nextState: LiveCheckpointState = {
+      processedThrough: new Date(commonLatestMs).toISOString(),
       evaluateFrom: new Date(evaluateFromMs).toISOString(),
       candles: Object.fromEntries(assets.map((a) => [a, merged.get(a)!])),
       lastCandleAt: Object.fromEntries(
@@ -468,27 +471,43 @@ export class PaperLiveRunner {
 
       const txLedger = new PaperLedgerRepo(tx);
       const fillByOrder = new Map(result.fills.map((f) => [f.orderId, f]));
-      for (const order of result.orders) {
+      // Só fills além da fronteira já commitada vão ao ledger: o replay
+      // reemite o histórico, mas ele já está persistido (chaves idempotentes
+      // continuam como rede de segurança para o tick que falhou no meio).
+      const committedThrough =
+        state?.processedThrough !== undefined
+          ? Date.parse(state.processedThrough)
+          : null;
+      const newRows = result.orders.flatMap((order) => {
         const fill = fillByOrder.get(order.id)!;
-        const { order: placed } = await txLedger.placeOrder(owner, run.id, {
-          side: order.side,
-          type: order.type,
-          asset: order.asset,
-          quantity: fill.quantity,
-          limitPrice: order.limitPrice ?? null,
-          // Níveis do mesmo candle (GRID/DCA) não podem colidir na chave.
-          idempotencyKey: `live:${order.asset}:${order.side}:${order.decidedCandle}${order.level ? `:${order.level}` : ""}`,
-          decidedCandle: order.decidedCandle,
-        });
-        await txLedger.recordFill(owner, placed.id, {
-          asset: fill.asset,
-          quantity: fill.quantity,
-          price: fill.price,
-          fee: fill.fee,
-          candleTs: fill.candleTs,
-        });
-        await txLedger.setOrderStatus(owner, placed.id, "pending", "filled");
-      }
+        if (
+          committedThrough !== null &&
+          Date.parse(fill.candleTs) <= committedThrough
+        )
+          return [];
+        return [
+          {
+            order: {
+              side: order.side,
+              type: order.type,
+              asset: order.asset,
+              quantity: fill.quantity,
+              limitPrice: order.limitPrice ?? null,
+              // Níveis do mesmo candle (GRID/DCA) não podem colidir na chave.
+              idempotencyKey: `live:${order.asset}:${order.side}:${order.decidedCandle}${order.level ? `:${order.level}` : ""}`,
+              decidedCandle: order.decidedCandle,
+            },
+            fill: {
+              asset: fill.asset,
+              quantity: fill.quantity,
+              price: fill.price,
+              fee: fill.fee,
+              candleTs: fill.candleTs,
+            },
+          },
+        ];
+      });
+      await txLedger.recordFilledOrders(owner, run.id, newRows);
       await txLedger.initPortfolioIfAbsent(
         owner,
         run.id,
