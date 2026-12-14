@@ -271,7 +271,7 @@ export class PaperLedgerRepo {
       if (missing.length > 0) {
         const existing = await this.db
           .selectFrom("paper_orders")
-          .select(["id", "idempotency_key", "asset", "quantity"])
+          .select(["id", "idempotency_key"])
           .where("run_id", "=", runId)
           .where(
             "idempotency_key",
@@ -279,23 +279,35 @@ export class PaperLedgerRepo {
             missing.map(({ order }) => order.idempotencyKey),
           )
           .execute();
-        const existingByKey = new Map(
-          existing.map((row) => [row.idempotency_key, row]),
-        );
-        // Mesmo conflito do caminho serial: replay com mesma chave mas
-        // ativo/quantidade diferente aborta (transação do chamador desfaz),
-        // em vez de descartar o fill calado e commitar caixa divergente.
-        for (const { order } of missing) {
-          const stored = existingByKey.get(order.idempotencyKey);
-          if (
-            stored === undefined ||
-            stored.asset !== order.asset ||
-            Number(stored.quantity) !== order.quantity
-          ) {
-            throw new Error("paper fill does not match the order");
-          }
-        }
         for (const row of existing) idByKey.set(row.idempotency_key, row.id);
+      }
+      // Todas as linhas do chunk contra a ordem resolvida — inclusive as
+      // recém-inseridas: duas linhas com a mesma chave nova e quantidades
+      // distintas inseririam uma ordem só e o fill duplicado cairia no
+      // onConflict. Conflito aborta (a transação do chamador desfaz);
+      // retry exato continua no-op. Mesmo contrato do caminho serial.
+      const resolved = await this.db
+        .selectFrom("paper_orders")
+        .select(["idempotency_key", "asset", "quantity"])
+        .where("run_id", "=", runId)
+        .where(
+          "idempotency_key",
+          "in",
+          chunk.map(({ order }) => order.idempotencyKey),
+        )
+        .execute();
+      const resolvedByKey = new Map(
+        resolved.map((row) => [row.idempotency_key, row]),
+      );
+      for (const { order } of chunk) {
+        const stored = resolvedByKey.get(order.idempotencyKey);
+        if (
+          stored === undefined ||
+          stored.asset !== order.asset ||
+          Number(stored.quantity) !== order.quantity
+        ) {
+          throw new Error("paper fill does not match the order");
+        }
       }
       await this.db
         .insertInto("paper_fills")
