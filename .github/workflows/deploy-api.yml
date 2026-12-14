@@ -1,0 +1,83 @@
+name: Deploy API (ECS)
+
+# Manual por desenho: deploy de produção não dispara sozinho em push.
+# Pré-requisito único (uma vez, ver infra/README.md "GitHub Actions deploy"):
+# role IAM assumível via OIDC do GitHub, ARN em vars.AWS_DEPLOY_ROLE_ARN.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Ref a deployar (default: branch atual)"
+        required: false
+        type: string
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: deploy-api
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
+      ECR_REPOSITORY: chaintelescope/api
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: Configure AWS credentials (OIDC, sem access key)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Login no ECR
+        id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build e push da imagem (tag sha + latest)
+        env:
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
+        run: |
+          IMAGE="$REGISTRY/$ECR_REPOSITORY"
+          docker build -f apps/api/Dockerfile -t "$IMAGE:$GITHUB_SHA" -t "$IMAGE:latest" .
+          docker push "$IMAGE:$GITHUB_SHA"
+          docker push "$IMAGE:latest"
+
+      - name: Redeploy do serviço ECS
+        run: |
+          CLUSTER=$(aws ecs list-clusters --region "$AWS_REGION" \
+            --query 'clusterArns[0]' --output text)
+          SERVICE=$(aws ecs list-services --cluster "$CLUSTER" --region "$AWS_REGION" \
+            --query 'serviceArns[0]' --output text)
+          echo "Cluster: $CLUSTER"
+          echo "Service: $SERVICE"
+          aws ecs update-service --cluster "$CLUSTER" --service "$SERVICE" \
+            --region "$AWS_REGION" --force-new-deployment > /dev/null
+
+      - name: Aguardar estabilizar
+        run: |
+          CLUSTER=$(aws ecs list-clusters --region "$AWS_REGION" \
+            --query 'clusterArns[0]' --output text)
+          SERVICE=$(aws ecs list-services --cluster "$CLUSTER" --region "$AWS_REGION" \
+            --query 'serviceArns[0]' --output text)
+          aws ecs wait services-stable --cluster "$CLUSTER" --service "$SERVICE" \
+            --region "$AWS_REGION"
+
+      - name: Smoke no hostname público
+        run: |
+          for i in 1 2 3 4 5 6; do
+            if curl -fsS "https://api.chaintelescope.flabs.tech/healthz"; then
+              echo "healthz OK"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "healthz falhou após o deploy" >&2
+          exit 1
