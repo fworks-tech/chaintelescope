@@ -64,6 +64,8 @@ const signal: PaperStrategyDefinition = {
   stopLossPct: 10,
 };
 
+const signalWith100k: PaperStrategyDefinition = { ...signal };
+
 describe("TP/SL no signal", () => {
   it("take-profit toca no candle e executa no próximo open", () => {
     const r = run(signal, [
@@ -445,6 +447,46 @@ describe("fronteiras exatas (float)", () => {
     expect(quantizeDown(100 * (1 - 34 / 100))).toBe(65.99999999);
   });
 
+  it("TP/SL em escala 100000: toque exato dispara, um tick curto não", () => {
+    const big = (high: number, low: number) =>
+      run(signalWith100k, [
+        c(0, 100000, 100000, 100000, 100000),
+        c(1, 100000, 100000, 100000, 100000),
+        c(2, 100000, high, low, 100000),
+        c(3, 100000, 100000, 100000, 100000),
+      ]);
+    expect(big(110000, 100000).orders.some((o) => o.level === "tp")).toBe(true);
+    expect(
+      big(109999.99999999, 100000).orders.some((o) => o.level === "tp"),
+    ).toBe(false);
+    expect(big(100000, 90000).orders.some((o) => o.level === "sl")).toBe(true);
+    expect(
+      big(100000, 90000.00000001).orders.some((o) => o.level === "sl"),
+    ).toBe(false);
+    expect(quantizeDown(912363636.3636364)).toBe(912363636.36363636);
+  });
+
+  it("GRID com SL não avalia takeProfitPct lixo", () => {
+    const def = {
+      assets: ["BTC"],
+      interval: "1h",
+      indicators: [],
+      entry: entryAlways,
+      exit: exitNever,
+      kind: "grid",
+      lowerPrice: 90,
+      upperPrice: 100,
+      gridLevels: 2,
+      spacingType: "arithmetic",
+      orderSizeUsdt: 90,
+      initialPosition: "flat",
+      stopLossPct: 10,
+      takeProfitPct: { toString: null },
+    } as unknown as PaperStrategyDefinition;
+    const r = run(def, [c(0, 90, 90, 90, 90), c(1, 90, 90, 95, 95)]);
+    expect(r.fills.some((f) => f.side === "buy")).toBe(true);
+  });
+
   it("saída limit do seed vende quantidade quantizada em 8 casas", () => {
     const def: PaperStrategyDefinition = {
       assets: ["BTC"],
@@ -460,8 +502,11 @@ describe("fronteiras exatas (float)", () => {
       orderSizeUsdt: 100,
       initialPosition: "market_buy",
     };
-    const r = run(def, [c(0, 3, 3, 3, 3), c(1, 4, 4, 4, 4)]);
-    const sell = r.fills.find((f) => f.side === "sell")!;
+    // 1º candle acima da linha 3: nenhum rung compra; o seedexecuta no
+    // open 3 do 2º candle e vende na linha 4 tocada no mesmo candle.
+    const r = run(def, [c(0, 3.5, 3.5, 3.5, 3.5), c(1, 3, 4, 3, 4)]);
+    const seedSell = r.orders.find((o) => o.level === "grid-seed:0")!;
+    const sell = r.fills.find((f) => f.orderId === seedSell.id)!;
     expect(sell.quantity).toBe(33.33333333);
   });
 });
@@ -516,6 +561,13 @@ describe("rungs GRID em bordas", () => {
       (f) => f.side === "buy" && f.candleTs === ts(2),
     );
     expect(buysAt2).toHaveLength(0);
+    // O teste só vale se o SL vendeu de fato no open do candle 2...
+    const slSell = r.orders.find((o) => o.level === "sl")!;
+    expect(r.fills.find((f) => f.orderId === slSell.id)?.candleTs).toBe(ts(2));
+    // ...e o rung reabre no candle seguinte (não fica fechado para sempre).
+    expect(r.fills.some((f) => f.side === "buy" && f.candleTs === ts(3))).toBe(
+      true,
+    );
   });
 });
 

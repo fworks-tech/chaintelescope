@@ -12,16 +12,20 @@
  * estavam em 8 casas; `"0.29e8"` faz parse exato para 29000000.
  */
 export function quantizeDown(value: number): number {
-  if (!Number.isFinite(value)) return value;
-  // Sem viés para cima: arredondar para baixo nunca aumenta um preço
-  // configurado. Tolerância a erro de float é do cálculo chamador (DCA).
-  const floorShifted = (shifted: number) => Math.floor(shifted) / 1e8;
-  const shifted = Number(`${value}e8`);
-  if (Number.isFinite(shifted)) return floorShifted(shifted);
-  // value em notação exponencial (ex.: 1e-9): soma o expoente antes de parsear.
-  const [mantissa, exponent] = String(value).split("e");
-  const shiftedExp = Number(`${mantissa}e${Number(exponent ?? 0) + 8}`);
-  return floorShifted(shiftedExp);
+  if (!Number.isFinite(value) || value < 0) return value;
+  // Trunca os dígitos decimais da representação, sem passar por um inteiro
+  // escalado possivelmente impreciso (value*1e8 pode passar de
+  // MAX_SAFE_INTEGER e o parse arredondaria para cima antes do floor).
+  // Sem viés para cima: tolerância a erro de float é do cálculo chamador.
+  const [mantissa, expPart] = String(value).split("e");
+  const exponent = expPart === undefined ? 0 : Number(expPart);
+  const [intPart = "", fracPart = ""] = (mantissa ?? "").split(".");
+  const digits = `${intPart}${fracPart}`;
+  const point = intPart.length + exponent; // posição do ponto em `digits`
+  const plainInt = point <= 0 ? "0" : digits.slice(0, point).padEnd(point, "0");
+  const plainFrac =
+    point <= 0 ? "0".repeat(-point) + digits : digits.slice(point) || "0";
+  return Number(`${plainInt}.${plainFrac.slice(0, 8)}`);
 }
 
 /**

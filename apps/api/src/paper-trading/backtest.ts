@@ -276,7 +276,11 @@ export function runPaperBacktest(
   const kind = input.definition.kind ?? "signal";
   const def = input.definition;
   // Legado sem `kind`: TP/SL ignorados (semântica pré-TP/SL preservada).
-  const tpPct = def.kind === undefined ? undefined : def.takeProfitPct;
+  // GRID ignora takeProfitPct (ladder é a saída): nem avaliar o valor, que
+  // o validator aceita lixo para kinds que o ignoram (ex.: objeto com
+  // toString null explodiria na coerção numérica).
+  const tpPct =
+    def.kind === undefined || kind === "grid" ? undefined : def.takeProfitPct;
   const slPct = def.kind === undefined ? undefined : def.stopLossPct;
 
   let cash = input.config.startingBalance;
@@ -652,7 +656,10 @@ export function runPaperBacktest(
         const { vwap } = aggregate(lots);
         // Tolerância relativa: alvo exato tocado não pode perder por erro de
         // float (100 * 1.1 = 110.00000000000001 > high 110).
-        const within = (target: number) => target * 1e-12;
+        // Tolerância: erro de float absorvido, mas sempre abaixo de um tick
+        // (1e-8) — em qualquer escala de preço, um tick curto não dispara.
+        const within = (target: number) =>
+          Math.min(Math.abs(target) * 1e-12, 4e-9);
         const slTarget = slPct === undefined ? null : vwap * (1 - slPct / 100);
         const tpTarget = tpPct === undefined ? null : vwap * (1 + tpPct / 100);
         const sl =
