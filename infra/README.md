@@ -94,26 +94,34 @@ pnpm --filter @chaintelescope/infra exec cdk synth --strict
 `.github/workflows/deploy-api.yml` publishes `apps/api` to ECS on manual
 dispatch (Actions → Deploy API → Run workflow): OIDC assume →
 `docker build`/`push` to ECR (`:<sha>` + `:latest`) → `ecs update-service
---force-new-deployment` → wait stable → smoke `GET /healthz` on
+--force-new-deployment` → require that exact deployment to reach
+`COMPLETED` (a circuit-breaker rollback fails the run) → smoke
+`GET /healthz` on
 `api.chaintelescope.flabs.tech`. It intentionally does **not** run on push,
 run migrations, or `cdk deploy` — infra changes and schema migrations stay
 manual (steps 4/6 above); run those first when a change needs them.
 
 One-time setup (from a session with admin rights):
 
-1. OIDC provider (no-op if it already exists):
-   `aws iam create-open-id-connect-provider --url https://token.actions.githubusercontent.com --client-id-list sts.amazonaws.com --thumbprint-list 6938fd4d98bab03faadb97b34396831277339203addd56a3a2d1b6ea610a31d2b6c78db0a6270082a 2>/dev/null`
+1. OIDC provider (skip if `aws iam get-open-id-connect-provider
+   --open-id-connect-provider-arn arn:aws:iam::<ACCOUNT>:oidc-provider/token.actions.githubusercontent.com`
+   already succeeds; omit `--thumbprint-list` so IAM fetches it):
+   `aws iam create-open-id-connect-provider --url https://token.actions.githubusercontent.com --client-id-list sts.amazonaws.com`
 2. Role trusted only by this repo's `main`:
    `aws iam create-role --role-name chaintelescope-gha-deploy --assume-role-policy-document '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Federated":"arn:aws:iam::<ACCOUNT>:oidc-provider/token.actions.githubusercontent.com"},"Action":"sts:AssumeRoleWithWebIdentity","Condition":{"StringEquals":{"token.actions.githubusercontent.com:aud":"sts.amazonaws.com"},"StringLike":{"token.actions.githubusercontent.com:sub":"repo:fworks-tech/chaintelescope:ref:refs/heads/main"}}}]}'`
 3. Least-privilege policy on that role: ECR push to
    `chaintelescope/api` (`GetAuthorizationToken` on `*`,
    `BatchCheckLayerAvailability`/`CompleteLayerUpload`/`InitiateLayerUpload`/
-   `PutImage`/`UploadLayerPart` on the repo ARN) plus
-   `ecs:ListClusters`, `ecs:ListServices`, `ecs:DescribeServices`,
-   `ecs:UpdateService` scoped to the cluster/service ARNs.
-4. Repo variable: `AWS_DEPLOY_ROLE_ARN` = the role ARN (Settings →
-   Secrets and variables → Actions → Variables). `AWS_REGION` defaults to
-   `us-east-1`.
+   `PutImage`/`UploadLayerPart` on the repo ARN); ECS discovery
+   `ecs:ListClusters` on `Resource: "*"` and `ecs:ListServices` on `*`
+   with Condition `{"StringEquals": {"ecs:cluster": "<cluster ARN>"}}`
+   (list actions do not support resource ARNs); `ecs:DescribeServices` and
+   `ecs:UpdateService` scoped to the API service ARN.
+4. Repo variables (Settings → Secrets and variables → Actions →
+   Variables): `AWS_DEPLOY_ROLE_ARN` (role ARN), `ECS_CLUSTER_ARN` and
+   `ECS_SERVICE_ARN` (from `aws ecs list-clusters` /
+   `aws ecs list-services --cluster <arn>` — the workflow targets exactly
+   these and refuses to guess). `AWS_REGION` defaults to `us-east-1`.
 
 Until the role exists the workflow fails at the OIDC step — that is the
 expected state, not a broken deploy path.

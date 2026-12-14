@@ -1,8 +1,9 @@
 name: Deploy API (ECS)
 
 # Manual por desenho: deploy de produção não dispara sozinho em push.
-# Pré-requisito único (uma vez, ver infra/README.md "GitHub Actions deploy"):
-# role IAM assumível via OIDC do GitHub, ARN em vars.AWS_DEPLOY_ROLE_ARN.
+# Pré-requisitos únicos (uma vez, ver infra/README.md "GitHub Actions deploy"):
+# role IAM assumível via OIDC do GitHub (vars.AWS_DEPLOY_ROLE_ARN) e os ARNs
+# explícitos do cluster/serviço (vars.ECS_CLUSTER_ARN / vars.ECS_SERVICE_ARN).
 on:
   workflow_dispatch:
     inputs:
@@ -26,10 +27,21 @@ jobs:
     env:
       AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
       ECR_REPOSITORY: chaintelescope/api
+      ECS_CLUSTER_ARN: ${{ vars.ECS_CLUSTER_ARN }}
+      ECS_SERVICE_ARN: ${{ vars.ECS_SERVICE_ARN }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.ref }}
+
+      - name: Resolver alvo explícito e commit
+        id: target
+        run: |
+          if [ -z "$ECS_CLUSTER_ARN" ] || [ -z "$ECS_SERVICE_ARN" ]; then
+            echo "::error::vars.ECS_CLUSTER_ARN / vars.ECS_SERVICE_ARN não configurados"
+            exit 1
+          fi
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Configure AWS credentials (OIDC, sem access key)
         uses: aws-actions/configure-aws-credentials@v4
@@ -41,34 +53,46 @@ jobs:
         id: ecr
         uses: aws-actions/amazon-ecr-login@v2
 
-      - name: Build e push da imagem (tag sha + latest)
+      - name: Build e push da imagem (tag sha do checkout + latest)
         env:
           REGISTRY: ${{ steps.ecr.outputs.registry }}
+          SHA: ${{ steps.target.outputs.sha }}
         run: |
           IMAGE="$REGISTRY/$ECR_REPOSITORY"
-          docker build -f apps/api/Dockerfile -t "$IMAGE:$GITHUB_SHA" -t "$IMAGE:latest" .
-          docker push "$IMAGE:$GITHUB_SHA"
+          docker build -f apps/api/Dockerfile -t "$IMAGE:$SHA" -t "$IMAGE:latest" .
+          docker push "$IMAGE:$SHA"
           docker push "$IMAGE:latest"
 
-      - name: Redeploy do serviço ECS
+      - name: Redeploy do serviço ECS (captura o deployment)
+        id: deploy
         run: |
-          CLUSTER=$(aws ecs list-clusters --region "$AWS_REGION" \
-            --query 'clusterArns[0]' --output text)
-          SERVICE=$(aws ecs list-services --cluster "$CLUSTER" --region "$AWS_REGION" \
-            --query 'serviceArns[0]' --output text)
-          echo "Cluster: $CLUSTER"
-          echo "Service: $SERVICE"
-          aws ecs update-service --cluster "$CLUSTER" --service "$SERVICE" \
-            --region "$AWS_REGION" --force-new-deployment > /dev/null
+          DEPLOYMENT_ID=$(aws ecs update-service \
+            --cluster "$ECS_CLUSTER_ARN" --service "$ECS_SERVICE_ARN" \
+            --region "$AWS_REGION" --force-new-deployment \
+            --query 'service.deployments[0].id' --output text)
+          echo "deployment_id=$DEPLOYMENT_ID" >> "$GITHUB_OUTPUT"
+          echo "Deployment: $DEPLOYMENT_ID"
 
-      - name: Aguardar estabilizar
+      - name: Aguardar ESTE deployment concluir (rollback = falha)
+        env:
+          DEPLOYMENT_ID: ${{ steps.deploy.outputs.deployment_id }}
         run: |
-          CLUSTER=$(aws ecs list-clusters --region "$AWS_REGION" \
-            --query 'clusterArns[0]' --output text)
-          SERVICE=$(aws ecs list-services --cluster "$CLUSTER" --region "$AWS_REGION" \
-            --query 'serviceArns[0]' --output text)
-          aws ecs wait services-stable --cluster "$CLUSTER" --service "$SERVICE" \
-            --region "$AWS_REGION"
+          for i in $(seq 1 60); do
+            STATE=$(aws ecs describe-services \
+              --cluster "$ECS_CLUSTER_ARN" --service "$ECS_SERVICE_ARN" \
+              --region "$AWS_REGION" --include DEPLOYMENTS \
+              --query "services[0].deployments[?id=='$DEPLOYMENT_ID'].rolloutState" \
+              --output text)
+            echo "rolloutState: ${STATE:-sumiu}"
+            case "$STATE" in
+              COMPLETED) echo "deployment OK"; exit 0 ;;
+              FAILED) echo "::error::deployment falhou (ver rolloutStateReason)"; exit 1 ;;
+              "") echo "::error::deployment não está mais listado — rollback ou cancelado"; exit 1 ;;
+            esac
+            sleep 20
+          done
+          echo "::error::timeout aguardando o deployment" >&2
+          exit 1
 
       - name: Smoke no hostname público
         run: |
