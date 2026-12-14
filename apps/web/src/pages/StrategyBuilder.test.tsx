@@ -197,7 +197,7 @@ describe("StrategyBuilder", () => {
     expect(mocks.createPaperVersion).toHaveBeenCalledWith(
       "tok",
       "s1",
-      definition,
+      { ...definition, kind: "signal" },
       expect.anything(),
     );
   });

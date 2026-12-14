@@ -196,7 +196,7 @@ export function computeIndicators(
   candles: readonly PaperCandle[],
 ): IndicatorOutputs {
   const outputs = new Map<string, Record<string, readonly IndicatorValue[]>>();
-  for (const ref of definition.indicators) {
+  for (const ref of definition.indicators ?? []) {
     outputs.set(ref.id, computeOne(ref, candles));
   }
   return outputs;

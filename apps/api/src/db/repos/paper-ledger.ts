@@ -227,6 +227,116 @@ export class PaperLedgerRepo {
     return { order: existing, created: false };
   }
 
+  /**
+   * Persiste ordens já preenchidas em lotes (chunks de 500): um owner check,
+   * inserts em massa idempotentes e um update de status por chunk — em vez
+   * de ~5 statements seriais por fill (GRID 100 linhas × 720 candles).
+   * Deve rodar dentro de uma transação do chamador.
+   */
+  async recordFilledOrders(
+    ownerId: string,
+    runId: string,
+    rows: readonly { order: NewPaperOrder; fill: NewPaperFill }[],
+  ): Promise<void> {
+    if (rows.length === 0) return;
+    if ((await ownedRunId(this.db, ownerId, runId)) === undefined) {
+      throw new Error("paper run not found");
+    }
+    const CHUNK = 500;
+    for (let start = 0; start < rows.length; start += CHUNK) {
+      const chunk = rows.slice(start, start + CHUNK);
+      const inserted = await this.db
+        .insertInto("paper_orders")
+        .values(
+          chunk.map(({ order }) => ({
+            run_id: runId,
+            side: order.side,
+            type: order.type,
+            asset: order.asset,
+            quantity: order.quantity,
+            limit_price: order.limitPrice ?? null,
+            idempotency_key: order.idempotencyKey,
+            decided_candle: order.decidedCandle ?? null,
+          })),
+        )
+        .onConflict((oc) =>
+          oc.columns(["run_id", "idempotency_key"]).doNothing(),
+        )
+        .returning(["id", "idempotency_key"])
+        .execute();
+      const idByKey = new Map(inserted.map((r) => [r.idempotency_key, r.id]));
+      const missing = chunk.filter(
+        ({ order }) => !idByKey.has(order.idempotencyKey),
+      );
+      if (missing.length > 0) {
+        const existing = await this.db
+          .selectFrom("paper_orders")
+          .select(["id", "idempotency_key"])
+          .where("run_id", "=", runId)
+          .where(
+            "idempotency_key",
+            "in",
+            missing.map(({ order }) => order.idempotencyKey),
+          )
+          .execute();
+        for (const row of existing) idByKey.set(row.idempotency_key, row.id);
+      }
+      // Todas as linhas do chunk contra a ordem resolvida — inclusive as
+      // recém-inseridas: duas linhas com a mesma chave nova e quantidades
+      // distintas inseririam uma ordem só e o fill duplicado cairia no
+      // onConflict. Conflito aborta (a transação do chamador desfaz);
+      // retry exato continua no-op. Mesmo contrato do caminho serial.
+      const resolved = await this.db
+        .selectFrom("paper_orders")
+        .select(["idempotency_key", "asset", "quantity"])
+        .where("run_id", "=", runId)
+        .where(
+          "idempotency_key",
+          "in",
+          chunk.map(({ order }) => order.idempotencyKey),
+        )
+        .execute();
+      const resolvedByKey = new Map(
+        resolved.map((row) => [row.idempotency_key, row]),
+      );
+      for (const { order } of chunk) {
+        const stored = resolvedByKey.get(order.idempotencyKey);
+        if (
+          stored === undefined ||
+          stored.asset !== order.asset ||
+          Number(stored.quantity) !== order.quantity
+        ) {
+          throw new Error("paper fill does not match the order");
+        }
+      }
+      await this.db
+        .insertInto("paper_fills")
+        .values(
+          chunk.map(({ order, fill }) => ({
+            order_id: idByKey.get(order.idempotencyKey)!,
+            asset: fill.asset,
+            quantity: fill.quantity,
+            price: fill.price,
+            fee: fill.fee,
+            candle_ts: fill.candleTs,
+          })),
+        )
+        .onConflict((oc) => oc.column("order_id").doNothing())
+        .execute();
+      await this.db
+        .updateTable("paper_orders")
+        .set({ status: "filled" })
+        .where("run_id", "=", runId)
+        .where("status", "=", "pending")
+        .where(
+          "id",
+          "in",
+          chunk.map(({ order }) => idByKey.get(order.idempotencyKey)!),
+        )
+        .execute();
+    }
+  }
+
   /** @param {string} ownerId - Dono do run. */
   orderById(ownerId: string, orderId: string) {
     return this.db

@@ -40,6 +40,7 @@ export function defaultDefinition(): PaperStrategyDefinition {
   const sma = { kind: "indicator", id: "sma", output: "value" } as const;
   const close = { kind: "price", field: PAPER_PRICE_FIELDS[3]! } as const;
   return {
+    kind: "signal",
     assets: ["BTC"],
     interval: "1h",
     indicators: [{ id: "sma", type: "SMA", params: { period: 20 } }],
@@ -51,6 +52,32 @@ export function defaultDefinition(): PaperStrategyDefinition {
       op: "and",
       conditions: [{ left: close, op: "crossBelow", right: sma }],
     },
+  };
+}
+
+/** DCA curto: base de 100 USDT, uma safety order a -10% com o dobro do tamanho. */
+export function defaultDcaDefinition(): PaperStrategyDefinition {
+  return {
+    ...defaultDefinition(),
+    kind: "dca",
+    baseOrderUsdt: 100,
+    takeProfitPct: 3,
+    stopLossPct: 20,
+    safetyOrders: [{ priceDeviationPct: 10, sizeMultiplier: 2 }],
+  };
+}
+
+/** GRID curto: faixa 90–110 em 5 linhas aritméticas, 20 USDT por rung. */
+export function defaultGridDefinition(): PaperStrategyDefinition {
+  return {
+    ...defaultDefinition(),
+    kind: "grid",
+    lowerPrice: 90,
+    upperPrice: 110,
+    gridLevels: 5,
+    spacingType: "arithmetic",
+    orderSizeUsdt: 20,
+    initialPosition: "flat",
   };
 }
 

@@ -528,15 +528,25 @@ export const paperPlugin: Plugin<PaperRouteOptions> = {
           throw new NotFoundError("strategy_not_found", "Strategy not found");
         }
         const payload = request.payload as CreatePaperStrategyVersionPayload;
+        // Normaliza antes de validar: o que é persistido é o que foi validado
+        // (kind carimbado muda a validação de TP/SL de legado para explícito).
+        // Só omissão (undefined) ganha default; null explícito vai ao validator.
+        const normalizedDefinition = {
+          ...payload.definition,
+          kind:
+            payload.definition.kind === undefined
+              ? "signal"
+              : payload.definition.kind,
+        };
         if (
-          Buffer.byteLength(JSON.stringify(payload.definition), "utf8") >
+          Buffer.byteLength(JSON.stringify(normalizedDefinition), "utf8") >
           MAX_DEFINITION_BYTES
         ) {
           throw new ValidationError("Strategy definition too large", [
             { path: "definition", type: "definition_too_large" },
           ]);
         }
-        const errors = validatePaperStrategyDefinition(payload.definition);
+        const errors = validatePaperStrategyDefinition(normalizedDefinition);
         if (errors.length > 0) {
           throw new ValidationError(
             "Strategy definition validation failed",
@@ -547,7 +557,10 @@ export const paperPlugin: Plugin<PaperRouteOptions> = {
           );
         }
         const version = await strategies.addVersion(owner, strategyId, {
-          definition: payload.definition,
+          // Fronteira legado/novo (ADR-0015): versão salva a partir de agora
+          // sempre sai com `kind` explícito; ausência dele nas linhas antigas
+          // significa semântica pré-TP/SL no validator e no engine.
+          definition: normalizedDefinition,
           indicatorSetVersion: INDICATOR_SET_VERSION,
         });
         if (version === undefined) {
@@ -808,34 +821,31 @@ export const paperPlugin: Plugin<PaperRouteOptions> = {
             const fillByOrder = new Map(
               result.fills.map((fill) => [fill.orderId, fill]),
             );
-            for (const order of result.orders) {
-              const fill = fillByOrder.get(order.id)!;
-              const { order: placed } = await txLedger.placeOrder(
-                owner,
-                run.id,
-                {
-                  side: order.side,
-                  type: order.type,
-                  asset: order.asset,
-                  quantity: fill.quantity,
-                  idempotencyKey: `engine:${order.id}`,
-                  decidedCandle: order.decidedCandle,
-                },
-              );
-              await txLedger.recordFill(owner, placed.id, {
-                asset: fill.asset,
-                quantity: fill.quantity,
-                price: fill.price,
-                fee: fill.fee,
-                candleTs: fill.candleTs,
-              });
-              await txLedger.setOrderStatus(
-                owner,
-                placed.id,
-                "pending",
-                "filled",
-              );
-            }
+            await txLedger.recordFilledOrders(
+              owner,
+              run.id,
+              result.orders.map((order) => {
+                const fill = fillByOrder.get(order.id)!;
+                return {
+                  order: {
+                    side: order.side,
+                    type: order.type,
+                    asset: order.asset,
+                    quantity: fill.quantity,
+                    limitPrice: order.limitPrice ?? null,
+                    idempotencyKey: `engine:${order.id}`,
+                    decidedCandle: order.decidedCandle,
+                  },
+                  fill: {
+                    asset: fill.asset,
+                    quantity: fill.quantity,
+                    price: fill.price,
+                    fee: fill.fee,
+                    candleTs: fill.candleTs,
+                  },
+                };
+              }),
+            );
             await txLedger.setCash(owner, run.id, result.cash);
             for (const [asset, quantity] of Object.entries(result.holdings)) {
               await txLedger.setHolding(owner, run.id, asset, quantity);
