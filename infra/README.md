@@ -99,7 +99,11 @@ dispatch (Actions → Deploy API → Run workflow): OIDC assume →
 `GET /healthz` on
 `api.chaintelescope.flabs.tech`. It intentionally does **not** run on push,
 run migrations, or `cdk deploy` — infra changes and schema migrations stay
-manual (steps 4/6 above); run those first when a change needs them.
+manual (steps 4/6 above). Order matters when the target commit adds a
+migration: the migrator ships inside the image, so **publish first, migrate
+second, deploy last** — dispatch with `deploy_service=false` (pushes only),
+run the step-6 one-off migration task against the new `:latest`, then
+dispatch again with `deploy_service=true` to roll the service.
 
 One-time setup (from a session with admin rights):
 

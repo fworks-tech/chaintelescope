@@ -11,6 +11,11 @@ on:
         description: "Ref a deployar (default: branch atual)"
         required: false
         type: string
+      deploy_service:
+        description: "Publicar imagem e rolar o serviço; desmarque para só publicar (migrations manuais na imagem nova, depois rode de novo marcando)"
+        required: false
+        type: boolean
+        default: true
 
 permissions:
   id-token: write
@@ -63,17 +68,23 @@ jobs:
           docker push "$IMAGE:$SHA"
           docker push "$IMAGE:latest"
 
-      - name: Redeploy do serviço ECS (captura o deployment)
+      - name: Redeploy do serviço ECS (captura o deployment PRIMARY)
         id: deploy
+        if: inputs.deploy_service
         run: |
           DEPLOYMENT_ID=$(aws ecs update-service \
             --cluster "$ECS_CLUSTER_ARN" --service "$ECS_SERVICE_ARN" \
             --region "$AWS_REGION" --force-new-deployment \
-            --query 'service.deployments[0].id' --output text)
+            --query "service.deployments[?status=='PRIMARY'].id | [0]" --output text)
+          if [ -z "$DEPLOYMENT_ID" ] || [ "$DEPLOYMENT_ID" = "None" ]; then
+            echo "::error::nenhum deployment PRIMARY retornado"
+            exit 1
+          fi
           echo "deployment_id=$DEPLOYMENT_ID" >> "$GITHUB_OUTPUT"
           echo "Deployment: $DEPLOYMENT_ID"
 
       - name: Aguardar ESTE deployment concluir (rollback = falha)
+        if: inputs.deploy_service
         env:
           DEPLOYMENT_ID: ${{ steps.deploy.outputs.deployment_id }}
         run: |
@@ -95,6 +106,7 @@ jobs:
           exit 1
 
       - name: Smoke no hostname público
+        if: inputs.deploy_service
         run: |
           for i in 1 2 3 4 5 6; do
             if curl -fsS "https://api.chaintelescope.flabs.tech/healthz"; then
