@@ -5,9 +5,11 @@
 set -euo pipefail
 cd /opt/ct
 # shellcheck disable=SC1091
+set -a
 source ./env.sh
+set +a
 
-REGION="${AWS_REGION:-us-east-1}"
+REGION="${AWS_REGION:?AWS_REGION required (written by user-data env.sh)}"
 IMAGE_TAG="${IMAGE_TAG:?IMAGE_TAG required}"
 IMAGE="${ECR_REPO}:${IMAGE_TAG}"
 
@@ -32,6 +34,7 @@ db = secret(__import__("os").environ["DB_SECRETS_ARN"])
 env = pathlib.Path("/opt/ct/env.sh").read_text()
 static = {}
 for line in env.splitlines():
+    line = line.removeprefix("export ").strip()
     if "=" in line and not line.startswith("#"):
         k, v = line.split("=", 1)
         static[k] = v
@@ -49,7 +52,12 @@ PY
 chmod 600 .env
 
 echo "==> Migrations (idempotent)"
-docker run --rm --entrypoint node --env-file .env "$IMAGE" dist/db/migrate-cli.js
+# The distroless image ENTRYPOINT is /nodejs/bin/node (not on PATH); passing
+# the script as an argument replaces CMD and reuses that entrypoint.
+docker run --rm --env-file .env "$IMAGE" dist/db/migrate-cli.js
+
+echo "==> Pull Caddy (compose runs --pull never below)"
+docker pull caddy:2-alpine
 
 echo "==> Compose up (image tag ${IMAGE_TAG})"
 IMAGE_TAG="$IMAGE_TAG" docker compose up -d --pull never

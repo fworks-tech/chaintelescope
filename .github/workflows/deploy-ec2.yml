@@ -56,15 +56,16 @@ jobs:
         id: ecr
         uses: aws-actions/amazon-ecr-login@4e2d8e39d7a39068ab482ed3757ebcfbe06f5e47 # v2
 
-      - name: Build e push da imagem (tag sha do checkout + latest)
+      - name: Build e push da imagem multi-arch (tag sha do checkout + latest)
         env:
           REGISTRY: ${{ steps.ecr.outputs.registry }}
           SHA: ${{ steps.target.outputs.sha }}
         run: |
           IMAGE="$REGISTRY/$ECR_REPOSITORY"
-          docker build -f apps/api/Dockerfile -t "$IMAGE:$SHA" -t "$IMAGE:latest" .
-          docker push "$IMAGE:$SHA"
-          docker push "$IMAGE:latest"
+          # The t4g instance is ARM64 and ECS (Fargate) is x86_64; both share
+          # this repository, so publish one multi-arch manifest for both.
+          docker buildx build --platform linux/amd64,linux/arm64 --push \
+            -f apps/api/Dockerfile -t "$IMAGE:$SHA" -t "$IMAGE:latest" .
 
       - name: Aplicar na instância via SSM
         id: ssm
@@ -76,7 +77,9 @@ jobs:
           import json, os, pathlib, subprocess
           script = pathlib.Path("infra/ec2/deploy.sh").read_text()
           commands = [f"export IMAGE_TAG={os.environ['SHA']}"] + script.splitlines()
-          params = {"commands": commands}
+          # Bound the remote run to the polling window below; the wait step
+          # also cancels the command if it gives up waiting.
+          params = {"commands": commands, "executionTimeout": ["540"]}
           pathlib.Path("/tmp/ssm-params.json").write_text(json.dumps(params))
           PY
           COMMAND_ID=$(aws ssm send-command \
@@ -111,7 +114,12 @@ jobs:
           aws ssm get-command-invocation --command-id "$COMMAND_ID" \
             --instance-id "$EC2_INSTANCE_ID" --region "$AWS_REGION" \
             --query 'StandardOutputContent' --output text | tail -20
-          [ "$STATUS" = "Success" ]
+          if [ "$STATUS" != "Success" ]; then
+            echo "::error::SSM command did not succeed (last status: ${STATUS:-none}); cancelling"
+            aws ssm cancel-command --command-id "$COMMAND_ID" \
+              --instance-ids "$EC2_INSTANCE_ID" --region "$AWS_REGION" || true
+            exit 1
+          fi
 
       - name: Smoke no hostname público
         if: inputs.deploy_service

@@ -152,11 +152,15 @@ Cutover order (each step reversible until the last):
 3. Dispatch *Deploy API (EC2 demo)* with `deploy_service=false` to publish
    the image, then once with `true` to boot the compose stack on the
    instance (smoke will still hit the old ALB hostname — expected).
-4. Flip the `api.chaintelescope.flabs.tech` A record to the Elastic IP
-   (stack output `Ec2DemoElasticIp`); Caddy obtains its certificate.
+4. **Replace the existing `api.chaintelescope.flabs.tech` CNAME** (which
+   points at the ALB) with an A record to the Elastic IP (stack output
+   `Ec2DemoElasticIp`) — a CNAME cannot coexist with an A record at the same
+   name; Caddy then obtains its certificate. Rollback is the reverse: restore
+   the CNAME to the ALB target.
 5. Verify `/healthz` + `/api/news` on the hostname, then decommission the
-   ECS service (separate change: remove `buildApi`/ALB from the stack,
-   dispose ECR/ECS resources, keep RDS).
+   ECS service (separate change: remove `buildApi`/ALB from the stack and
+   dispose ECS-only resources, but **keep the `chaintelescope/api` ECR
+   repository** — the EC2 instance pulls its image from there — and keep RDS).
 
 Until step 5 the ECS deployment remains the production path; the EC2
 instance is a parallel candidate costing ~US$8/mo while it exists.

@@ -65,34 +65,48 @@ export function buildEc2Demo(
   });
   securityGroup.addIngressRule(ec2.Peer.anyIpv4(), ec2.Port.tcp(80));
   securityGroup.addIngressRule(ec2.Peer.anyIpv4(), ec2.Port.tcp(443));
+  data.db.connections.allowFrom(
+    securityGroup,
+    ec2.Port.tcp(5432),
+    "EC2 demo instance to Postgres",
+  );
 
   const userData = ec2.UserData.forLinux();
   userData.addCommands(
     "set -euo pipefail",
     "dnf install -y docker awscli",
     "systemctl enable --now docker",
+    // AL2023 ships no Compose plugin; pin one (aarch64 for t4g).
+    "mkdir -p /usr/local/lib/docker/cli-plugins",
+    "curl -sSfL https://github.com/docker/compose/releases/download/v2.29.7/docker-compose-linux-aarch64 -o /usr/local/lib/docker/cli-plugins/docker-compose",
+    "chmod +x /usr/local/lib/docker/cli-plugins/docker-compose",
     "mkdir -p /opt/ct",
     "cat > /opt/ct/env.sh <<'EOF'",
-    `PGHOST=${data.db.dbInstanceEndpointAddress}`,
-    `PGPORT=${data.db.dbInstanceEndpointPort}`,
-    `PGDATABASE=${DB_NAME}`,
-    `CORS_ORIGINS=${props.webOrigin}`,
-    `APP_SECRETS_ARN=${appSecrets.secretArn}`,
+    `export AWS_REGION=${stack.region}`,
+    `export PGHOST=${data.db.dbInstanceEndpointAddress}`,
+    `export PGPORT=${data.db.dbInstanceEndpointPort}`,
+    `export PGDATABASE=${DB_NAME}`,
+    `export CORS_ORIGINS=${props.webOrigin}`,
+    `export APP_SECRETS_ARN=${appSecrets.secretArn}`,
     // oxlint-disable-next-line no-non-null-assertion
-    `DB_SECRETS_ARN=${data.db.secret!.secretArn}`,
-    `ECR_REPO=${repo.repositoryUri}`,
+    `export DB_SECRETS_ARN=${data.db.secret!.secretArn}`,
+    `export ECR_REPO=${repo.repositoryUri}`,
     "EOF",
     "cat > /opt/ct/Caddyfile <<'EOF'",
     `${props.apiHostname} {`,
-    "  reverse_proxy 127.0.0.1:3000",
+    // Caddy runs in its own container: use the Compose service name, not
+    // the host loopback (finding: proxy to service name).
+    "  reverse_proxy api:3000",
     "}",
     "EOF",
     "cat > /opt/ct/docker-compose.yml <<'EOF'",
     "services:",
     "  api:",
     "    image: ${ECR_REPO}:${IMAGE_TAG:-latest}",
-    "    env_file: .env",
-    "    ports: ['127.0.0.1:3000:3000']",
+    // Raw format: secret values containing `$` are never interpolated.
+    "    env_file:",
+    "      - path: .env",
+    "        format: raw",
     "    restart: unless-stopped",
     "  caddy:",
     "    image: caddy:2-alpine",
@@ -150,13 +164,11 @@ export function buildEc2Demo(
       {
         "StringEquals": {
           "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
-        },
-        "StringLike": {
-          // Both sub shapes: GitHub emits repo:owner/repo:ref:… and the
-          // newer repo:owner@id/repo@id:ref:…
+          // Exact immutable subjects only (no cross-repo wildcard): the
+          // legacy name shape and the current owner@id/repo@id shape.
           "token.actions.githubusercontent.com:sub": [
             "repo:fworks-tech/chaintelescope:ref:refs/heads/main",
-            "repo:fworks-tech@*:ref:refs/heads/main",
+            "repo:fworks-tech@38725315/chaintelescope@1236218314:ref:refs/heads/main",
           ],
         },
       },
@@ -167,7 +179,7 @@ export function buildEc2Demo(
   deployRole.addToPolicy(
     new iam.PolicyStatement({
       sid: "SsmDeploy",
-      actions: ["ssm:SendCommand", "ssm:GetCommandInvocation"],
+      actions: ["ssm:SendCommand", "ssm:GetCommandInvocation", "ssm:CancelCommand"],
       resources: ["*"],
     }),
   );
