@@ -1,193 +1,67 @@
 # Deployment
 
-> **Status:** runbook guidance, not a shipped artifact. This repository has no root `Dockerfile` and no `docker-compose.yml`; the `apps/api/Dockerfile` is a distroless image for the Node API and is not part of these steps. Deploy the Streamlit app with your own container image, or use Streamlit Community Cloud (the live URL).
+How ChainTelescope runs in production today. The detailed AWS runbook (first
+deploy order, GitHub Actions setup, cutover steps) lives in
+[`infra/README.md`](../infra/README.md); this page is the map.
 
-ChainTelescope is a Streamlit app designed to run behind a reverse proxy on a VPS or container environment. This guide covers Docker deployment, environment configuration, domain setup, and CI/CD.
+## Production topology
 
-## Quick start (local)
+| Surface | Where | Notes |
+|---------|-------|-------|
+| Web (`chaintelescope.flabs.tech`) | Vercel (`apps/web/vercel.json` rewrites) | `/api/*`, `/auth/*`, `/paper/*`, `/scans*`, `/newsletter/subscribe` rewrite to `https://api.chaintelescope.flabs.tech`; everything else serves the SPA |
+| API (production path) | ECS Fargate behind an ALB (HTTPS via ACM) | `buildApi` in CDK; manual deploy via `.github/workflows/deploy-api.yml` (OIDC, image `<sha>`+`latest`, PRIMARY rollout poll, `/healthz` + `/api/news` smokes) |
+| API (EC2 candidate) | Single t4g.micro + Elastic IP + Caddy, existing RDS | Deployed and receiving SSM app deploys since 2026-12-15 (`deploy-ec2.yml`, `ec2-<sha>` image tags); **not yet serving** — DNS still points at the ALB until the cutover in #244 |
+| Database | RDS Postgres 16 (`db.t4g.micro`, single-AZ) | Shared by ECS and EC2 paths; backups are the RDS baseline only |
+| News ingest | Python job on ECS, EventBridge `cron(0 * * * ? *)` hourly | Writes `news_items` from rights-approved sources; disable-rule → push images → deploy → verify → re-enable protocol in `infra/README.md` |
+| Legacy Streamlit | `apps/python/` (Streamlit Community Cloud URL in root README) | Feature-frozen reference UI; not the production path |
 
-```bash
-# Build and start the Streamlit app locally (no compose file in this repo)
-git clone https://github.com/fworks-tech/chain-telescope.git
-cd chain-telescope/apps/python
-pip install -r requirements.txt
-streamlit run app.py
-```
+## Deploying the API
 
-The app is served at `http://localhost:8501`.
+Both paths publish the same ECR repository (`chaintelescope/api`) but under
+disjoint tag namespaces — ECS owns `latest` + bare `<sha>`, EC2 owns
+`ec2-<sha>` + `ec2-latest` — so a publish-only run on one path can never
+change what the other pulls.
 
-## Environment variables
+- **ECS (current production):** dispatch *Deploy API (ECS)* from `main`.
+  Migrations run with the new image before the service rolls
+  (publish-before-migrate); a failed PRIMARY rollout fails the run.
+- **EC2 (candidate):** dispatch *Deploy API (EC2 demo)* from `main`.
+  `deploy_service=false` publishes only; `true` also applies via SSM
+  SendCommand (pull → materialize `.env` from Secrets Manager → migrations →
+  compose up → local `/healthz` check on the instance).
 
-Copy the Node example for local API work (`apps/api/.env.example` → your shell or
-`node --env-file`); the Python app reads plain environment variables and
-Streamlit secrets directly, there is no Python `.env.example` in this repo.
+> Infrastructure changes go through CDK (`infra/`). When re-deploying the
+> existing stack, pass the production `WEB_ORIGIN` and
+> `API_CERTIFICATE_ARN` explicitly — see the warning in `infra/README.md`;
+> an unset certificate downgrades the ALB HTTPS listener to HTTP.
 
-Fill in the values:
+## Cutover to EC2 (#244)
 
-| Variable                         | Required           | Default                      | Purpose                                                                                           |
-| -------------------------------- | ------------------ | ---------------------------- | ------------------------------------------------------------------------------------------------- |
-| `OPENAI_API_KEY`                 | For AI assistant   | —                            | OpenAI-compatible API key                                                                         |
-| `OPENAI_BASE_URL`                | No                 | `https://api.openai.com/v1`  | Provider base URL                                                                                 |
-| `OPENAI_MODEL`                   | No                 | `gpt-4o-mini`                | Model name                                                                                        |
-| `OPENAI_TIMEOUT_SECONDS`         | No                 | `15`                         | HTTP timeout in seconds                                                                           |
-| `MARKET_PROVIDER`                | No                 | `auto`                       | `auto`, `binance`, `coingecko`, `coinbase`, or `mock`                                             |
-| `MARKET_REQUEST_TIMEOUT_SECONDS` | No                 | `10`                         | Per-provider market timeout; Node market chain returns 503 with `Retry-After` when providers fail |
-| `NEWSLETTER_PROVIDER`            | No                 | `stub`                       | Delivery adapter name                                                                             |
-| `NEWSLETTER_API_KEY`             | For non-stub       | —                            | Provider credential                                                                               |
+1. Additive `cdk deploy` (done 2026-12-15) and repo variables
+   `AWS_DEPLOY_ROLE_ARN_EC2` / `EC2_INSTANCE_ID` from stack outputs.
+2. Publish-only dispatch, then a full dispatch (same full SHA).
+3. Replace the `api.chaintelescope.flabs.tech` CNAME (→ ALB) with an A
+   record to the EC2 Elastic IP (stack output `Ec2DemoElasticIp`); Caddy
+   then obtains its certificate. Rollback is the reverse DNS change.
+4. Verify `/healthz` + `/api/news` and an authenticated paper-strategy save
+   on the hostname, then decommission ECS/ALB as a separate change
+   (keep RDS and the ECR repository; the EIP and alarms follow the stack).
 
-See [configuration.md](configuration.md) for details.
+## Local runs
 
-## Docker setup
-
-### Prerequisites
-
-- Docker Engine 24+ and Docker Compose v2
-- A domain with DNS pointing to your server
-- (Optional) Cloudflare or similar for SSL/TLS
-
-### docker-compose.yml
-
-```yaml
-services:
-  streamlit:
-    build: .
-    ports:
-      - "8501:8501"
-    env_file: .env
-    volumes:
-      - ./data:/app/data
-    restart: unless-stopped
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8501"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
-```
-
-### Building
-
-```bash
-docker compose build --no-cache
-docker compose up -d
-docker compose logs -f
-```
-
-### Updating
-
-```bash
-git pull origin main
-docker compose build --no-cache
-docker compose up -d
-```
-
-## Domain setup with reverse proxy
-
-### Nginx (recommended)
-
-```nginx
-server {
-    listen 80;
-    server_name chain-telescope.example.com;
-
-    location / {
-        proxy_pass http://127.0.0.1:8501;
-        proxy_http_version 1.1;
-        proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection "upgrade";
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_read_timeout 86400;
-    }
-}
-```
-
-### SSL with Certbot
-
-```bash
-sudo apt install certbot python3-certbot-nginx
-sudo certbot --nginx -d chain-telescope.example.com
-```
-
-### Caddy (simpler alternative)
-
-```caddyfile
-chain-telescope.example.com {
-    reverse_proxy 127.0.0.1:8501
-}
-```
-
-Caddy auto-provisions SSL — no Certbot needed.
-
-## Streamlit Cloud (alternative)
-
-You can also deploy directly on [Streamlit Community Cloud](https://streamlit.io/cloud):
-
-1. Push to GitHub
-2. Log in to share.streamlit.io
-3. Deploy from `fworks-tech/chain-telescope`, branch `main`, entrypoint `apps/python/app.py`
-4. Set secrets via the Streamlit Cloud dashboard UI
-
-Limitations: no background workers, no custom domain on free tier, ephemeral storage.
-
-## CI/CD
-
-GitHub Actions runs on push to `main` and on PRs:
-
-```yaml
-# .github/workflows/ci.yml
-jobs:
-  test:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with: { python-version: "3.11" }
-      - run: pip install -r apps/python/requirements.txt
-      - run: cd apps/python && python -m unittest discover -s tests -p 'test_*.py' -v
-```
-
-For production deploys, add a deploy job that rebuilds and restarts the Docker service on your VPS via SSH or a webhook.
-
-## Architecture diagram
-
-```
-                         ┌─────────────┐
-                         │  Cloudflare  │
-                         │  (SSL/TLS)   │
-                         └──────┬──────┘
-                                │
-                         ┌──────▼──────┐
-                         │    Nginx     │
-                         │  (reverse    │
-                         │   proxy)     │
-                         └──────┬──────┘
-                                │
-                         ┌──────▼──────┐
-                         │   Streamlit  │
-                         │   (:8501)    │
-                         └──────┬──────┘
-                                │
-                         ┌──────▼──────┐
-                         │    data/     │
-                         │ (persistent) │
-                         └─────────────┘
-```
-
-## Troubleshooting
-
-| Symptom                       | Cause                      | Fix                                                      |
-| ----------------------------- | -------------------------- | -------------------------------------------------------- |
-| App doesn't start             | Port 8501 in use           | `netstat -tulpn \| grep 8501`; kill conflicting process  |
-| AI assistant returns fallback | No `OPENAI_API_KEY`        | Set the env var and restart                              |
-| News shows mock headlines     | Approved feeds unreachable | Check the source registry, SEC feed status and network connectivity |
-| Price chart shows mock data   | All exchange APIs down     | Check provider status; market will auto-fallback to mock |
-| Docker build fails            | Python dependency mismatch | `docker compose build --no-cache` to refresh layers      |
+- Python/Streamlit: see root `README.md` quick start.
+- Node API: `pnpm install && pnpm build`, then
+  `node --env-file=apps/api/.env apps/api/dist/main.js` (needs Postgres;
+  copy `apps/api/.env.example` first — dev values only). Nothing loads
+  `.env` automatically.
+- Web dev: `pnpm --filter @chaintelescope/web dev` (proxies `/api`,
+  `/auth`, `/paper` to `localhost:3000`; set `VITE_NODE_API_BASE_URL` for
+  direct Node calls outside the proxy).
 
 ## Related
 
-- [Architecture.md](Architecture.md) — system structure
-- [Configuration.md](configuration.md) — full env var reference
-- [Operations.md](operations.md) — production runbook
-- [Development.md](development.md) — developer guide
+- [`infra/README.md`](../infra/README.md) — AWS baseline, deploy runbooks, EC2 cutover detail
+- [Architecture.md](Architecture.md) — system structure and runtime flow
+- [configuration.md](configuration.md) — environment variables and secrets
+- [operations.md](operations.md) — production runbook
+- [development.md](development.md) — developer guide and quality gates

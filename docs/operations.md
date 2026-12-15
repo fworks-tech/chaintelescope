@@ -1,10 +1,30 @@
 # Operations Runbook
 
-> **Status:** runbook guidance, not a shipped artifact. Health-check and backup commands assume a deployment you operate; the repository ships neither a compose file nor a deployed service definition.
+> **Status:** production today is Vercel (web) + ECS Fargate/ALB (API) + RDS,
+> with an EC2 demo candidate deployed alongside pending the DNS cutover in
+> #244. The authoritative deploy/verify runbook is
+> [`infra/README.md`](../infra/README.md); the Streamlit/Docker sections
+> below describe the legacy local stack only.
 
 Production runbook for ChainTelescope. Covers health checks, monitoring, backups, incident response, and common maintenance tasks.
 
-## Health checks
+## Production health (check these first)
+
+```bash
+curl -fsS https://api.chaintelescope.flabs.tech/healthz   # {"status":"ok"}
+curl -fsS https://chaintelescope.flabs.tech/api/news | head -c 200
+curl -s -o /dev/null -w "%{http_code}\n" https://chaintelescope.flabs.tech/readyz
+aws ecs describe-services --cluster <cluster> --service <service> \
+  --region us-east-1 --query 'services[0].{status:status,running:runningCount,desired:desiredCount}'
+aws events describe-rule --name <NewsJobSchedule> --region us-east-1 \
+  --query '{state:State,schedule:ScheduleExpression}'
+```
+
+The EC2 candidate additionally self-checks `GET /healthz` on-instance during
+every SSM deploy (the public hostname still resolves to the ALB until
+cutover, so the workflow smokes alone cannot prove the instance healthy).
+
+## Health checks (legacy local Streamlit)
 
 ### Application health
 

@@ -17,7 +17,7 @@ A focused crypto market-intelligence app: live trend charts, a rights-gated news
 
 - Dashboard with live price-trend charts by asset and time window
 - Rights-gated news stream (`GET /api/news`), ingested hourly in AWS from approved sources only (SEC press releases and Federal Register cryptocurrency documents)
-- Simulation-only paper trading: authenticated strategy builder with visual indicators and AND/OR rules, backtests and a restart-safe live runner in virtual USDT (fees/slippage modelled; never routed to an exchange)
+- Simulation-only paper trading: authenticated strategy builder with visual indicators and AND/OR rules, signal/DCA/GRID strategy kinds with TP/SL, backtests and a restart-safe live runner in virtual USDT (fees/slippage modelled; never routed to an exchange)
 - Auth with short-lived JWT access tokens and rotating refresh cookies; the React client keeps access tokens in memory only
 - Content-hash scan uploads, email newsletter subscription, health/readiness probes
 
@@ -65,7 +65,7 @@ All gates, in order: [`AGENTS.md`](AGENTS.md). CI runs the same gates on every p
 - `apps/web/` — React + Vite SPA (Dashboard, News, Login, paper-trading builder/backtest/live pages; Redux Toolkit stores for auth, news and paper)
 - `packages/shared/` — runtime-free TypeScript contracts shared by server and client
 - `packages/openapi/` — generated OpenAPI spec (never hand-edit; `pnpm api:openapi`)
-- `infra/` — AWS CDK (ECS Fargate + RDS + ALB + alarms; see [`infra/README.md`](infra/README.md))
+- `infra/` — AWS CDK (ECS Fargate + RDS + ALB + alarms, plus an EC2 demo candidate deployed Dec 2026 pending DNS cutover; see [`infra/README.md`](infra/README.md))
 - `docs/` — architecture, configuration, ADRs, port inventory ([index](docs/README.md))
 
 ## Docs
