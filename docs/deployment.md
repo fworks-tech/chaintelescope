@@ -8,12 +8,19 @@ deploy order, GitHub Actions setup, cutover steps) lives in
 
 | Surface | Where | Notes |
 |---------|-------|-------|
-| Web (`chaintelescope.flabs.tech`) | Vercel (`apps/web/vercel.json` rewrites) | `/api/*`, `/auth/*`, `/paper/*`, `/scans*`, `/newsletter/subscribe` rewrite to `https://api.chaintelescope.flabs.tech`; everything else serves the SPA |
+| Web (`chaintelescope.flabs.tech`) | Vercel (`apps/web/vercel.json` rewrites) | `/api/*`, `/auth/*`, `/scans*`, `/newsletter/subscribe` rewrite to `https://api.chaintelescope.flabs.tech`; `/paper/*` rewrites there only for API-style requests (see note below); everything else serves the SPA |
 | API (production path) | ECS Fargate behind an ALB (HTTPS via ACM) | `buildApi` in CDK; manual deploy via `.github/workflows/deploy-api.yml` (OIDC, image `<sha>`+`latest`, PRIMARY rollout poll, `/healthz` + `/api/news` smokes) |
 | API (EC2 candidate) | Single t4g.micro + Elastic IP + Caddy, existing RDS | Deployed and receiving SSM app deploys since 2026-12-15 (`deploy-ec2.yml`, `ec2-<sha>` image tags); **not yet serving** — DNS still points at the ALB until the cutover in #244 |
 | Database | RDS Postgres 16 (`db.t4g.micro`, single-AZ) | Shared by ECS and EC2 paths; backups are the RDS baseline only |
 | News ingest | Python job on ECS, EventBridge `cron(0 * * * ? *)` hourly | Writes `news_items` from rights-approved sources; disable-rule → push images → deploy → verify → re-enable protocol in `infra/README.md` |
 | Legacy Streamlit | `apps/python/` (Streamlit Community Cloud URL in root README) | Feature-frozen reference UI; not the production path |
+
+> `/paper/*` is conditionally rewritten: it reaches the API when the request
+> carries `Accept: application/json` **or** an `Origin` header (the two
+> `has:` rules in `vercel.json`), and falls through to the SPA otherwise —
+> e.g. a plain browser navigation to `/paper/...` gets HTML, not an API
+> error. The web client always sets `Accept: application/json`
+> (`apps/web/src/api/client.ts`), so its calls match both rules.
 
 ## Deploying the API
 
@@ -23,8 +30,13 @@ disjoint tag namespaces — ECS owns `latest` + bare `<sha>`, EC2 owns
 change what the other pulls.
 
 - **ECS (current production):** dispatch *Deploy API (ECS)* from `main`.
-  Migrations run with the new image before the service rolls
-  (publish-before-migrate); a failed PRIMARY rollout fails the run.
+  The workflow does **not** run migrations — never roll an image whose
+  migrations have not run. For a release with a new migration, follow
+  publish-before-migrate (detail in `infra/README.md`): dispatch with
+  `deploy_service=false` to publish only, run the one-off migration task
+  against the new image, then dispatch again with `deploy_service=true`
+  using the **same full SHA** to roll the service. A failed PRIMARY
+  rollout fails the run.
 - **EC2 (candidate):** dispatch *Deploy API (EC2 demo)* from `main`.
   `deploy_service=false` publishes only; `true` also applies via SSM
   SendCommand (pull → materialize `.env` from Secrets Manager → migrations →
@@ -55,8 +67,10 @@ change what the other pulls.
   copy `apps/api/.env.example` first — dev values only). Nothing loads
   `.env` automatically.
 - Web dev: `pnpm --filter @chaintelescope/web dev` (proxies `/api`,
-  `/auth`, `/paper` to `localhost:3000`; set `VITE_NODE_API_BASE_URL` for
-  direct Node calls outside the proxy).
+  `/auth`, `/paper` to `localhost:3000`). Set `VITE_NODE_API_BASE_URL` to
+  the Vite dev server origin (e.g. `http://localhost:5173`) — it is
+  **required** for Node-only calls such as login, which otherwise fail
+  with `node_api_not_configured` before ever reaching the proxy.
 
 ## Related
 

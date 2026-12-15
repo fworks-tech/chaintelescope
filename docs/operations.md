@@ -13,7 +13,7 @@ Production runbook for ChainTelescope. Covers health checks, monitoring, backups
 ```bash
 curl -fsS https://api.chaintelescope.flabs.tech/healthz   # {"status":"ok"}
 curl -fsS https://chaintelescope.flabs.tech/api/news | head -c 200
-curl -s -o /dev/null -w "%{http_code}\n" https://chaintelescope.flabs.tech/readyz
+curl -s -o /dev/null -w "%{http_code}\n" https://chaintelescope.flabs.tech/   # SPA shell only — see note below
 aws ecs describe-services --cluster <cluster> --service <service> \
   --region us-east-1 --query 'services[0].{status:status,running:runningCount,desired:desiredCount}'
 aws events describe-rule --name <NewsJobSchedule> --region us-east-1 \
@@ -23,6 +23,11 @@ aws events describe-rule --name <NewsJobSchedule> --region us-east-1 \
 The EC2 candidate additionally self-checks `GET /healthz` on-instance during
 every SSM deploy (the public hostname still resolves to the ALB until
 cutover, so the workflow smokes alone cannot prove the instance healthy).
+
+The web-host check above only proves the Vercel SPA shell loads: the
+web rewrite sends unknown paths such as `/readyz` to `/index.html`, so a
+200 there is **not** API readiness. API liveness is the `/healthz` check
+on the API hostname; there is no separate `/readyz` route.
 
 ## Health checks (legacy local Streamlit)
 
@@ -93,7 +98,16 @@ For production, add a free uptime monitor:
 
 ## Backups
 
-### What to back up
+> Production data lives in RDS Postgres — back it up there, not with the
+> procedure below. The baseline is RDS automated backups (1-day retention
+> in `infra/lib/data.ts`) plus on-demand snapshots / point-in-time restore
+> via the RDS console or CLI (`aws rds create-db-snapshot`,
+> `aws rds restore-db-instance-to-point-in-time`); lengthen retention per
+> the hardening list in `infra/README.md` before relying on it for real
+> recovery. Everything in this section is the **legacy local Streamlit
+> procedure** and cannot back up or restore the production database.
+
+### What to back up (legacy local files)
 
 | Path | Contents | Backup strategy |
 |------|----------|----------------|

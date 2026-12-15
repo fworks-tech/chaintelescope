@@ -5,6 +5,7 @@ __pycache__/
 *.py[cod]
 .env
 .env.*
+!apps/api/.env.example
 **/.streamlit/secrets.toml
 /data/
 .pytest_cache/
