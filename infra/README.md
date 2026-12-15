@@ -135,6 +135,32 @@ One-time setup (from a session with admin rights):
 Until the role exists the workflow fails at the OIDC step — that is the
 expected state, not a broken deploy path.
 
+## EC2 demo migration (single-user cost cut)
+
+`lib/ec2-demo.ts` adds **one** t4g.micro (API image from the same ECR repo,
+Caddy for HTTPS, existing RDS) with an Elastic IP, an SSM-managed instance
+role (ECR pull + Secrets Manager read), and an OIDC deploy role
+(`chaintelescope-gha-deploy-ec2`). No SSH ingress — deploys go through SSM
+SendCommand (`.github/workflows/deploy-ec2.yml`, script
+`infra/ec2/deploy.sh` runs migrations then `docker compose up`).
+
+Cutover order (each step reversible until the last):
+
+1. `cdk deploy` with this stack — additive only, ECS keeps serving.
+2. Set repo variables `AWS_DEPLOY_ROLE_ARN_EC2` + `EC2_INSTANCE_ID` from the
+   new stack outputs.
+3. Dispatch *Deploy API (EC2 demo)* with `deploy_service=false` to publish
+   the image, then once with `true` to boot the compose stack on the
+   instance (smoke will still hit the old ALB hostname — expected).
+4. Flip the `api.chaintelescope.flabs.tech` A record to the Elastic IP
+   (stack output `Ec2DemoElasticIp`); Caddy obtains its certificate.
+5. Verify `/healthz` + `/api/news` on the hostname, then decommission the
+   ECS service (separate change: remove `buildApi`/ALB from the stack,
+   dispose ECR/ECS resources, keep RDS).
+
+Until step 5 the ECS deployment remains the production path; the EC2
+instance is a parallel candidate costing ~US$8/mo while it exists.
+
 ## Cost (~$40/mo us-east-1, dev baseline)
 
 Fargate 0.5/1 GB (~$18) + ALB (~$17 + LCU) + db.t4g.micro single-AZ (~$13) +

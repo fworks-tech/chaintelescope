@@ -1,5 +1,6 @@
 import * as cdk from "aws-cdk-lib";
 import { buildApi } from "../lib/api.js";
+import { buildEc2Demo } from "../lib/ec2-demo.js";
 import { buildData } from "../lib/data.js";
 import { buildNewsJob } from "../lib/jobs.js";
 import { buildNetwork } from "../lib/network.js";
@@ -24,4 +25,10 @@ const api = buildApi(stack, network, data, {
     : { certificateArn: process.env["API_CERTIFICATE_ARN"] }),
 });
 const jobs = buildNewsJob(stack, network, data, api.cluster);
+// Additive demo instance (single-user cost cut); ECS stays live until an
+// explicit DNS cutover — see infra/README.md "EC2 demo migration".
+buildEc2Demo(stack, network, data, {
+  webOrigin: process.env["WEB_ORIGIN"] ?? "https://example.com",
+  apiHostname: process.env["API_HOSTNAME"] ?? "api.chaintelescope.flabs.tech",
+});
 buildObservability(stack, api, data, jobs);
