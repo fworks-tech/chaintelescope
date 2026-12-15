@@ -191,6 +191,7 @@ const authSlice = createSlice({
     const rejected = (
       state: AuthState,
       action: {
+        type: string;
         payload?: ApiError;
         meta: { requestId: string; aborted: boolean };
       },
@@ -205,7 +206,16 @@ const authSlice = createSlice({
       }
       // Only an explicit unauthenticated response ends a session; transport
       // failures keep it so a retry can recover without signing in again.
-      if (action.payload?.status === 401) clearSession(state);
+      if (action.payload?.status === 401) {
+        clearSession(state);
+        // A refresh 401 just means "anonymous" (no cookie on bootstrap, or a
+        // dead one) — the expected state, not a form error to render.
+        if (action.type === refreshSession.rejected.type) {
+          state.status = "idle";
+          state.error = null;
+          return;
+        }
+      }
       state.status = "error";
       state.error = action.payload ?? {
         code: "network",

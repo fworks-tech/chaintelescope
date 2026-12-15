@@ -92,6 +92,9 @@ describe("auth store", () => {
     expect(selectAccessToken(store.getState())).toBeNull();
     expect(selectAuthBootstrapped(store.getState())).toBe(true);
     expect(selectIsAuthenticated(store.getState())).toBe(false);
+    // Anonymous bootstrap is not an error: the login form must stay clean.
+    expect(store.getState().auth.error).toBeNull();
+    expect(store.getState().auth.status).toBe("idle");
   });
 
   it("clears the session on logout even when the request fails", async () => {
@@ -193,6 +196,7 @@ describe("auth refresh races", () => {
     await store.dispatch(refreshSession());
 
     expect(selectAccessToken(store.getState())).toBeNull();
+    expect(store.getState().auth.error).toBeNull();
   });
 });
 
