@@ -35,7 +35,7 @@ jobs:
       ECS_CLUSTER_ARN: ${{ vars.ECS_CLUSTER_ARN }}
       ECS_SERVICE_ARN: ${{ vars.ECS_SERVICE_ARN }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ inputs.ref }}
 
@@ -49,14 +49,14 @@ jobs:
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Configure AWS credentials (OIDC, sem access key)
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
         with:
           role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
 
       - name: Login no ECR
         id: ecr
-        uses: aws-actions/amazon-ecr-login@v2
+        uses: aws-actions/amazon-ecr-login@4e2d8e39d7a39068ab482ed3757ebcfbe06f5e47 # v2
 
       - name: Build e push da imagem (tag sha do checkout + latest)
         env:
@@ -117,3 +117,11 @@ jobs:
           done
           echo "healthz falhou após o deploy" >&2
           exit 1
+
+      - name: Smoke de rota real (/api/news)
+        run: |
+          BODY=$(curl -fsS "https://api.chaintelescope.flabs.tech/api/news")
+          case "$BODY" in
+            "["*) echo "/api/news OK" ;;
+            *) echo "::error::/api/news não retornou array JSON"; exit 1 ;;
+          esac
