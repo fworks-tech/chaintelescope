@@ -119,6 +119,7 @@ jobs:
           exit 1
 
       - name: Smoke de rota real (/api/news)
+        if: inputs.deploy_service
         run: |
           BODY=$(curl -fsS "https://api.chaintelescope.flabs.tech/api/news")
           case "$BODY" in

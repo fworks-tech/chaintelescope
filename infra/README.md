@@ -103,7 +103,10 @@ manual (steps 4/6 above). Order matters when the target commit adds a
 migration: the migrator ships inside the image, so **publish first, migrate
 second, deploy last** — dispatch with `deploy_service=false` (pushes only),
 run the step-6 one-off migration task against the new `:latest`, then
-dispatch again with `deploy_service=true` to roll the service.
+dispatch again with `deploy_service=true` to roll the service. Use the
+**same full commit SHA** as `ref` in both dispatches (never a moving
+branch): the second run rebuilds from its checkout, so a branch that
+advanced in between would deploy a newer commit whose migrations never ran.
 
 One-time setup (from a session with admin rights):
 
