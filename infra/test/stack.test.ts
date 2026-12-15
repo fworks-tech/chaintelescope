@@ -3,6 +3,7 @@ import { Template } from "aws-cdk-lib/assertions";
 import { beforeAll, describe, expect, test } from "vitest";
 import { buildApi } from "../lib/api.js";
 import { buildData } from "../lib/data.js";
+import { buildEc2Demo } from "../lib/ec2-demo.js";
 import { buildNewsJob } from "../lib/jobs.js";
 import { buildNetwork } from "../lib/network.js";
 import { buildObservability } from "../lib/observability.js";
@@ -20,6 +21,10 @@ beforeAll(() => {
     webOrigin: "https://app.example.com",
   });
   const jobs = buildNewsJob(stack, network, data, api.cluster);
+  buildEc2Demo(stack, network, data, {
+    webOrigin: "https://app.example.com",
+    apiHostname: "api.example.com",
+  });
   buildObservability(stack, api, data, jobs);
   template = Template.fromStack(stack);
 }, 60_000); // CDK synth under parallel workspace load exceeds the 10s default
@@ -31,6 +36,7 @@ describe("chaintelescope stack", () => {
     template.resourceCountIs("AWS::ECS::Service", 1);
     template.resourceCountIs("AWS::RDS::DBInstance", 1);
     template.resourceCountIs("AWS::SNS::Topic", 1);
+    template.resourceCountIs("AWS::EC2::Instance", 1);
     template.resourceCountIs("AWS::CloudWatch::Alarm", 9);
   });
 

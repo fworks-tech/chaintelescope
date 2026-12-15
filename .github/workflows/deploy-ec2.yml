@@ -1,0 +1,149 @@
+name: Deploy API (EC2 demo)
+
+# Manual dispatch, same contract as deploy-api.yml: OIDC assume, build/push
+# the image to ECR, then drive the instance over SSM (no SSH ingress).
+# One-time setup + cutover order: infra/README.md "EC2 demo migration".
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Ref a deployar (default: branch atual)"
+        required: false
+        type: string
+      deploy_service:
+        description: "Publicar imagem e aplicar na instância; desmarque para só publicar"
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: deploy-ec2
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
+      ECR_REPOSITORY: chaintelescope/api
+      EC2_INSTANCE_ID: ${{ vars.EC2_INSTANCE_ID }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: Resolver alvo explícito e commit
+        id: target
+        run: |
+          if [ -z "$EC2_INSTANCE_ID" ]; then
+            echo "::error::vars.EC2_INSTANCE_ID não configurado"
+            exit 1
+          fi
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Configure AWS credentials (OIDC, sem access key)
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN_EC2 }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Login no ECR
+        id: ecr
+        uses: aws-actions/amazon-ecr-login@4e2d8e39d7a39068ab482ed3757ebcfbe06f5e47 # v2
+
+      # The x86 runner needs QEMU to execute the ARM64 Dockerfile stages.
+      - name: Setup QEMU (buildx multi-arch)
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+
+      - name: Build e push da imagem multi-arch (tags exclusivas da EC2)
+        env:
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
+          SHA: ${{ steps.target.outputs.sha }}
+        run: |
+          IMAGE="$REGISTRY/$ECR_REPOSITORY"
+          # EC2-only tag namespace: never touch `latest` or the bare SHA tag,
+          # which the ECS workflow owns — a publish-only EC2 run must not be
+          # able to change what a concurrent ECS deployment pulls.
+          docker buildx build --platform linux/amd64,linux/arm64 --push \
+            -f apps/api/Dockerfile -t "$IMAGE:ec2-$SHA" -t "$IMAGE:ec2-latest" .
+
+      - name: Aplicar na instância via SSM
+        id: ssm
+        if: inputs.deploy_service
+        env:
+          SHA: ${{ steps.target.outputs.sha }}
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib, subprocess
+          script = pathlib.Path("infra/ec2/deploy.sh").read_text()
+          commands = [f"export IMAGE_TAG=ec2-{os.environ['SHA']}"] + script.splitlines()
+          # Bound the remote run to the polling window below; the wait step
+          # also cancels the command if it gives up waiting.
+          params = {"commands": commands, "executionTimeout": ["540"]}
+          pathlib.Path("/tmp/ssm-params.json").write_text(json.dumps(params))
+          PY
+          COMMAND_ID=$(aws ssm send-command \
+            --instance-ids "$EC2_INSTANCE_ID" \
+            --document-name "AWS-RunShellScript" \
+            --comment "deploy-api-ec2:${GITHUB_SHA::12}" \
+            --parameters file:///tmp/ssm-params.json \
+            --query 'Command.CommandId' --output text)
+          echo "command_id=$COMMAND_ID" >> "$GITHUB_OUTPUT"
+          echo "SSM command: $COMMAND_ID"
+
+      - name: Aguardar o comando SSM concluir
+        if: inputs.deploy_service
+        env:
+          COMMAND_ID: ${{ steps.ssm.outputs.command_id }}
+        run: |
+          for i in $(seq 1 40); do
+            STATUS=$(aws ssm get-command-invocation \
+              --command-id "$COMMAND_ID" --instance-id "$EC2_INSTANCE_ID" \
+              --region "$AWS_REGION" --query 'Status' --output text 2>/dev/null || echo "")
+            echo "status: ${STATUS:-pendente}"
+            case "$STATUS" in
+              Success) break ;;
+              Failed|Cancelled|TimedOut)
+                aws ssm get-command-invocation --command-id "$COMMAND_ID" \
+                  --instance-id "$EC2_INSTANCE_ID" --region "$AWS_REGION" \
+                  --query 'StandardErrorContent' --output text | tail -20
+                exit 1 ;;
+            esac
+            sleep 15
+          done
+          aws ssm get-command-invocation --command-id "$COMMAND_ID" \
+            --instance-id "$EC2_INSTANCE_ID" --region "$AWS_REGION" \
+            --query 'StandardOutputContent' --output text | tail -20
+          if [ "$STATUS" != "Success" ]; then
+            echo "::error::SSM command did not succeed (last status: ${STATUS:-none}); cancelling"
+            aws ssm cancel-command --command-id "$COMMAND_ID" \
+              --instance-ids "$EC2_INSTANCE_ID" --region "$AWS_REGION" || true
+            exit 1
+          fi
+
+      - name: Smoke no hostname público
+        if: inputs.deploy_service
+        run: |
+          for i in 1 2 3 4 5 6; do
+            if curl -fsS "https://api.chaintelescope.flabs.tech/healthz"; then
+              echo "healthz OK"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "healthz falhou após o deploy" >&2
+          exit 1
+
+      - name: Smoke de rota real (/api/news)
+        if: inputs.deploy_service
+        run: |
+          BODY=$(curl -fsS "https://api.chaintelescope.flabs.tech/api/news")
+          case "$BODY" in
+            "["*) echo "/api/news OK" ;;
+            *) echo "::error::/api/news não retornou array JSON"; exit 1 ;;
+          esac
