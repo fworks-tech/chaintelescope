@@ -197,6 +197,9 @@ export function buildEc2Demo(
       actions: ["ssm:SendCommand"],
       resources: [
         `arn:aws:ssm:${stack.region}:${stack.account}:managed-instance/${instance.instanceId}`,
+        // The workflow targets the EC2 instance ID, which SSM authorizes
+        // against the EC2 instance ARN resource type.
+        `arn:aws:ec2:${stack.region}:${stack.account}:instance/${instance.instanceId}`,
         `arn:aws:ssm:${stack.region}::document/AWS-RunShellScript`,
       ],
     }),
