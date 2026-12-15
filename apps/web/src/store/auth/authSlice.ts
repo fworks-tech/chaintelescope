@@ -188,40 +188,41 @@ const authSlice = createSlice({
       state.bootstrapped = true;
     };
 
-    const rejected = (
-      state: AuthState,
-      action: {
-        type: string;
-        payload?: ApiError;
-        meta: { requestId: string; aborted: boolean };
-      },
-    ) => {
-      const startedEpoch = state.pendingEpochs[action.meta.requestId];
-      if (startedEpoch !== undefined && startedEpoch !== state.epoch) return;
-      delete state.pendingEpochs[action.meta.requestId];
-      state.bootstrapped = true;
-      if (action.meta.aborted) {
-        state.status = "idle";
-        return;
-      }
-      // Only an explicit unauthenticated response ends a session; transport
-      // failures keep it so a retry can recover without signing in again.
-      if (action.payload?.status === 401) {
-        clearSession(state);
-        // A refresh 401 just means "anonymous" (no cookie on bootstrap, or a
-        // dead one) — the expected state, not a form error to render.
-        if (action.type === refreshSession.rejected.type) {
+    const rejected =
+      (isRefresh: boolean) =>
+      (
+        state: AuthState,
+        action: {
+          payload?: ApiError;
+          meta: { requestId: string; aborted: boolean };
+        },
+      ) => {
+        const startedEpoch = state.pendingEpochs[action.meta.requestId];
+        if (startedEpoch !== undefined && startedEpoch !== state.epoch) return;
+        delete state.pendingEpochs[action.meta.requestId];
+        state.bootstrapped = true;
+        if (action.meta.aborted) {
           state.status = "idle";
-          state.error = null;
           return;
         }
-      }
-      state.status = "error";
-      state.error = action.payload ?? {
-        code: "network",
-        message: "API unreachable",
+        // Only an explicit unauthenticated response ends a session; transport
+        // failures keep it so a retry can recover without signing in again.
+        if (action.payload?.status === 401) {
+          clearSession(state);
+          // A refresh 401 just means "anonymous" (no cookie on bootstrap, or a
+          // dead one) — the expected state, not a form error to render.
+          if (isRefresh) {
+            state.status = "idle";
+            state.error = null;
+            return;
+          }
+        }
+        state.status = "error";
+        state.error = action.payload ?? {
+          code: "network",
+          message: "API unreachable",
+        };
       };
-    };
 
     builder
       .addCase(loginUser.pending, pending(false))
@@ -231,9 +232,9 @@ const authSlice = createSlice({
       .addCase(loginUser.fulfilled, fulfilled)
       .addCase(registerUser.fulfilled, fulfilled)
       .addCase(refreshSession.fulfilled, fulfilled)
-      .addCase(loginUser.rejected, rejected)
-      .addCase(registerUser.rejected, rejected)
-      .addCase(refreshSession.rejected, rejected)
+      .addCase(loginUser.rejected, rejected(false))
+      .addCase(registerUser.rejected, rejected(false))
+      .addCase(refreshSession.rejected, rejected(true))
       .addCase(logoutUser.fulfilled, (state) => {
         state.loggingOut = false;
         clearSession(state);

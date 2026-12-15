@@ -197,6 +197,7 @@ describe("auth refresh races", () => {
 
     expect(selectAccessToken(store.getState())).toBeNull();
     expect(store.getState().auth.error).toBeNull();
+    expect(store.getState().auth.status).toBe("idle");
   });
 });
 
