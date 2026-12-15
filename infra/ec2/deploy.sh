@@ -62,4 +62,22 @@ docker pull caddy:2-alpine
 echo "==> Compose up (image tag ${IMAGE_TAG})"
 IMAGE_TAG="$IMAGE_TAG" docker compose up -d --pull never
 
+echo "==> Local health check on the instance (pre-DNS)"
+# The public hostname still points at the old ALB until cutover, so verify
+# the API right here; a failure fails this SSM command (and the workflow run).
+for i in $(seq 1 12); do
+  if docker compose exec -T api /nodejs/bin/node -e \
+      "fetch('http://127.0.0.1:3000/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))" \
+      >/dev/null 2>&1; then
+    echo "local /healthz OK"
+    break
+  fi
+  if [ "$i" = "12" ]; then
+    echo "local /healthz falhou após o compose up" >&2
+    docker compose logs --tail=50 api >&2 || true
+    exit 1
+  fi
+  sleep 10
+done
+
 echo "==> Done"

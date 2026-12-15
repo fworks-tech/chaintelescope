@@ -77,8 +77,9 @@ export function buildEc2Demo(
     "dnf install -y docker awscli",
     "systemctl enable --now docker",
     // AL2023 ships no Compose plugin; pin one (aarch64 for t4g).
+    // >= v2.30.0 required for env_file `format: raw` (below).
     "mkdir -p /usr/local/lib/docker/cli-plugins",
-    "curl -sSfL https://github.com/docker/compose/releases/download/v2.29.7/docker-compose-linux-aarch64 -o /usr/local/lib/docker/cli-plugins/docker-compose",
+    "curl -sSfL https://github.com/docker/compose/releases/download/v2.32.4/docker-compose-linux-aarch64 -o /usr/local/lib/docker/cli-plugins/docker-compose",
     "chmod +x /usr/local/lib/docker/cli-plugins/docker-compose",
     "mkdir -p /opt/ct",
     "cat > /opt/ct/env.sh <<'EOF'",
@@ -176,10 +177,22 @@ export function buildEc2Demo(
     ),
   });
   repo.grantPush(deployRole);
+  // SendCommand is scoped to this instance + the RunShellScript document;
+  // the invocation-status actions do not support resource-level scoping.
   deployRole.addToPolicy(
     new iam.PolicyStatement({
-      sid: "SsmDeploy",
-      actions: ["ssm:SendCommand", "ssm:GetCommandInvocation", "ssm:CancelCommand"],
+      sid: "SsmDeployScoped",
+      actions: ["ssm:SendCommand"],
+      resources: [
+        `arn:aws:ssm:${stack.region}:${stack.account}:managed-instance/${instance.instanceId}`,
+        `arn:aws:ssm:${stack.region}::document/AWS-RunShellScript`,
+      ],
+    }),
+  );
+  deployRole.addToPolicy(
+    new iam.PolicyStatement({
+      sid: "SsmDeployStatus",
+      actions: ["ssm:GetCommandInvocation", "ssm:CancelCommand"],
       resources: ["*"],
     }),
   );
