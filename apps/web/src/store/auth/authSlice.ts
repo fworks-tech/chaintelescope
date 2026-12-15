@@ -188,30 +188,55 @@ const authSlice = createSlice({
       state.bootstrapped = true;
     };
 
-    const rejected = (
-      state: AuthState,
-      action: {
-        payload?: ApiError;
-        meta: { requestId: string; aborted: boolean };
-      },
-    ) => {
-      const startedEpoch = state.pendingEpochs[action.meta.requestId];
-      if (startedEpoch !== undefined && startedEpoch !== state.epoch) return;
-      delete state.pendingEpochs[action.meta.requestId];
-      state.bootstrapped = true;
-      if (action.meta.aborted) {
-        state.status = "idle";
-        return;
-      }
-      // Only an explicit unauthenticated response ends a session; transport
-      // failures keep it so a retry can recover without signing in again.
-      if (action.payload?.status === 401) clearSession(state);
-      state.status = "error";
-      state.error = action.payload ?? {
-        code: "network",
-        message: "API unreachable",
+    const rejected =
+      (isRefresh: boolean) =>
+      (
+        state: AuthState,
+        action: {
+          payload?: ApiError;
+          meta: { requestId: string; aborted: boolean };
+        },
+      ) => {
+        const startedEpoch = state.pendingEpochs[action.meta.requestId];
+        if (startedEpoch !== undefined && startedEpoch !== state.epoch) return;
+        delete state.pendingEpochs[action.meta.requestId];
+        state.bootstrapped = true;
+        if (action.meta.aborted) {
+          state.status = "idle";
+          return;
+        }
+        // Only an explicit unauthenticated response ends a session; transport
+        // failures keep it so a retry can recover without signing in again.
+        if (action.payload?.status === 401) {
+          clearSession(state);
+          if (isRefresh) {
+            // Another auth request still in flight owns status/error; a
+            // settling refresh must not clobber its loading state or error.
+            if (Object.keys(state.pendingEpochs).length > 0) return;
+            // No cookie at all (anonymous bootstrap): the expected state,
+            // not a form error to render.
+            if (action.payload.code === "missing_refresh_token") {
+              state.status = "idle";
+              state.error = null;
+              return;
+            }
+            // A cookie existed but is dead/revoked/reused: the session is
+            // gone — say so generically, without echoing server internals.
+            state.status = "error";
+            state.error = {
+              code: "session_expired",
+              message: "Your session has expired. Please sign in again.",
+              status: 401,
+            };
+            return;
+          }
+        }
+        state.status = "error";
+        state.error = action.payload ?? {
+          code: "network",
+          message: "API unreachable",
+        };
       };
-    };
 
     builder
       .addCase(loginUser.pending, pending(false))
@@ -221,9 +246,9 @@ const authSlice = createSlice({
       .addCase(loginUser.fulfilled, fulfilled)
       .addCase(registerUser.fulfilled, fulfilled)
       .addCase(refreshSession.fulfilled, fulfilled)
-      .addCase(loginUser.rejected, rejected)
-      .addCase(registerUser.rejected, rejected)
-      .addCase(refreshSession.rejected, rejected)
+      .addCase(loginUser.rejected, rejected(false))
+      .addCase(registerUser.rejected, rejected(false))
+      .addCase(refreshSession.rejected, rejected(true))
       .addCase(logoutUser.fulfilled, (state) => {
         state.loggingOut = false;
         clearSession(state);
