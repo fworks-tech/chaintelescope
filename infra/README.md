@@ -115,10 +115,12 @@ One-time setup (from a session with admin rights):
    already succeeds; omit `--thumbprint-list` so IAM fetches it):
    `aws iam create-open-id-connect-provider --url https://token.actions.githubusercontent.com --client-id-list sts.amazonaws.com`
 2. Role trusted only by this repo's `main`:
-   `aws iam create-role --role-name chaintelescope-gha-deploy --assume-role-policy-document '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Federated":"arn:aws:iam::<ACCOUNT>:oidc-provider/token.actions.githubusercontent.com"},"Action":"sts:AssumeRoleWithWebIdentity","Condition":{"StringEquals":{"token.actions.githubusercontent.com:aud":"sts.amazonaws.com"},"StringLike":{"token.actions.githubusercontent.com:sub":"repo:fworks-tech/chaintelescope:ref:refs/heads/main"}}}]}'`
+   `aws iam create-role --role-name chaintelescope-gha-deploy --assume-role-policy-document '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Federated":"arn:aws:iam::<ACCOUNT>:oidc-provider/token.actions.githubusercontent.com"},"Action":"sts:AssumeRoleWithWebIdentity","Condition":{"StringEquals":{"token.actions.githubusercontent.com:aud":"sts.amazonaws.com"},"StringLike":{"token.actions.githubusercontent.com:sub":["repo:fworks-tech/chaintelescope:ref:refs/heads/main","repo:fworks-tech@*:ref:refs/heads/main"]}}}]}'`
+   (both `sub` shapes: GitHub now emits `repo:owner@<id>/repo@<id>:ref:…`)
 3. Least-privilege policy on that role: ECR push to
    `chaintelescope/api` (`GetAuthorizationToken` on `*`,
-   `BatchCheckLayerAvailability`/`CompleteLayerUpload`/`InitiateLayerUpload`/
+   `BatchCheckLayerAvailability`/`BatchGetImage`/`CompleteLayerUpload`/
+   `DescribeRepositories`/`GetDownloadUrlForLayer`/`InitiateLayerUpload`/
    `PutImage`/`UploadLayerPart` on the repo ARN); ECS discovery
    `ecs:ListClusters` on `Resource: "*"` and `ecs:ListServices` on `*`
    with Condition `{"StringEquals": {"ecs:cluster": "<cluster ARN>"}}`
