@@ -133,6 +133,9 @@ export function buildEc2Demo(
     securityGroup,
     role: instanceRole,
     userData,
+    // UserData rewrites /opt/ct/env.sh + compose config; without replacement
+    // an existing instance would keep serving the old values forever.
+    userDataCausesReplacement: true,
     blockDevices: [
       {
         deviceName: "/dev/xvda",
@@ -177,6 +180,15 @@ export function buildEc2Demo(
     ),
   });
   repo.grantPush(deployRole);
+  // grantPush omits BatchGetImage, which buildx needs for the manifest HEAD
+  // request before uploading (the same gap the live ECS role hit).
+  deployRole.addToPolicy(
+    new iam.PolicyStatement({
+      sid: "EcrManifestHead",
+      actions: ["ecr:BatchGetImage"],
+      resources: [repo.repositoryArn],
+    }),
+  );
   // SendCommand is scoped to this instance + the RunShellScript document;
   // the invocation-status actions do not support resource-level scoping.
   deployRole.addToPolicy(

@@ -165,6 +165,13 @@ Cutover order (each step reversible until the last):
 Until step 5 the ECS deployment remains the production path; the EC2
 instance is a parallel candidate costing ~US$8/mo while it exists.
 
+Config changes (`WEB_ORIGIN`, hostname, DB endpoint) live in user-data, which
+only runs on first boot — the instance is created with
+`userDataCausesReplacement: true`, so a `cdk deploy` touching user-data
+**replaces** the instance (Elastic IP moves with it). After such a deploy,
+refresh the `EC2_INSTANCE_ID` repo variable from the stack output and
+re-dispatch the app deploy onto the fresh instance.
+
 ## Cost (~$40/mo us-east-1, dev baseline)
 
 Fargate 0.5/1 GB (~$18) + ALB (~$17 + LCU) + db.t4g.micro single-AZ (~$13) +
