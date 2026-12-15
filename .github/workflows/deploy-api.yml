@@ -91,7 +91,7 @@ jobs:
           for i in $(seq 1 60); do
             STATE=$(aws ecs describe-services \
               --cluster "$ECS_CLUSTER_ARN" --service "$ECS_SERVICE_ARN" \
-              --region "$AWS_REGION" --include DEPLOYMENTS \
+              --region "$AWS_REGION" \
               --query "services[0].deployments[?id=='$DEPLOYMENT_ID'].rolloutState" \
               --output text)
             echo "rolloutState: ${STATE:-sumiu}"
