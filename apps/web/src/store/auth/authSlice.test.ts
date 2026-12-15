@@ -83,7 +83,11 @@ describe("auth store", () => {
   it("bootstraps anonymous when refresh has no cookie", async () => {
     const { refreshSession: refresh } = await loadMocks();
     refresh.mockRejectedValueOnce(
-      new HttpApiError(401, "no token", "no_token"),
+      new HttpApiError(
+        401,
+        "Refresh token cookie is missing",
+        "missing_refresh_token",
+      ),
     );
     const store = makeStore();
 
@@ -126,6 +130,22 @@ describe("auth store", () => {
       code: "invalid_credentials",
       status: 401,
     });
+  });
+
+  it("keeps a register 401 visible to the form", async () => {
+    const { register } = await loadMocks();
+    register.mockRejectedValueOnce(
+      new HttpApiError(401, "Invalid credentials", "invalid_credentials"),
+    );
+    const store = makeStore();
+
+    await store.dispatch(registerUser({ email: "a@b.co", password: "pw" }));
+
+    expect(store.getState().auth.error).toMatchObject({
+      code: "invalid_credentials",
+      status: 401,
+    });
+    expect(selectIsAuthenticated(store.getState())).toBe(false);
   });
 });
 
@@ -189,11 +209,80 @@ describe("auth refresh races", () => {
   it("clears the session on an explicit 401 refresh rejection", async () => {
     const { login, refreshSession: refresh } = await loadMocks();
     login.mockResolvedValueOnce(session);
-    refresh.mockRejectedValueOnce(new HttpApiError(401, "dead", "no_token"));
+    refresh.mockRejectedValueOnce(
+      new HttpApiError(401, "reuse detected", "refresh_token_reuse"),
+    );
     const store = makeStore();
     await store.dispatch(loginUser({ email: "a@b.co", password: "pw" }));
 
     await store.dispatch(refreshSession());
+
+    // Dead/reused cookie: session gone, generic expired message (no server
+    // internals echoed), unlike the silent missing-cookie bootstrap.
+    expect(selectAccessToken(store.getState())).toBeNull();
+    expect(store.getState().auth.error).toMatchObject({
+      code: "session_expired",
+      status: 401,
+    });
+    expect(store.getState().auth.status).toBe("error");
+  });
+
+  it("does not clobber a concurrent login with a refresh 401", async () => {
+    const { login, refreshSession: refresh } = await loadMocks();
+    login.mockResolvedValueOnce(session);
+    const store = makeStore();
+    await store.dispatch(loginUser({ email: "a@b.co", password: "pw" }));
+
+    let rejectLogin!: (err: unknown) => void;
+    login.mockReturnValueOnce(
+      new Promise((_resolve, reject) => {
+        rejectLogin = reject;
+      }),
+    );
+    refresh.mockRejectedValueOnce(
+      new HttpApiError(401, "reuse detected", "refresh_token_reuse"),
+    );
+    const loggingIn = store.dispatch(
+      loginUser({ email: "a@b.co", password: "pw" }),
+    );
+    await store.dispatch(refreshSession());
+
+    // Login still owns the surface: still loading, no error yet.
+    expect(store.getState().auth.status).toBe("loading");
+    expect(store.getState().auth.error).toBeNull();
+
+    rejectLogin(
+      new HttpApiError(401, "Invalid credentials", "invalid_credentials"),
+    );
+    await loggingIn;
+    expect(store.getState().auth.error).toMatchObject({
+      code: "invalid_credentials",
+    });
+  });
+
+  it("ignores a refresh 401 that rejects after logout", async () => {
+    const { login, logout, refreshSession: refresh } = await loadMocks();
+    login.mockResolvedValueOnce(session);
+    logout.mockResolvedValueOnce(undefined);
+    let rejectRefresh!: (err: unknown) => void;
+    refresh.mockReturnValueOnce(
+      new Promise((_resolve, reject) => {
+        rejectRefresh = reject;
+      }),
+    );
+    const store = makeStore();
+    await store.dispatch(loginUser({ email: "a@b.co", password: "pw" }));
+
+    const refreshing = store.dispatch(refreshSession());
+    await store.dispatch(logoutUser());
+    rejectRefresh(
+      new HttpApiError(
+        401,
+        "Refresh token cookie is missing",
+        "missing_refresh_token",
+      ),
+    );
+    await refreshing;
 
     expect(selectAccessToken(store.getState())).toBeNull();
     expect(store.getState().auth.error).toBeNull();

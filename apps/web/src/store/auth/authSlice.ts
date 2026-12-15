@@ -209,11 +209,25 @@ const authSlice = createSlice({
         // failures keep it so a retry can recover without signing in again.
         if (action.payload?.status === 401) {
           clearSession(state);
-          // A refresh 401 just means "anonymous" (no cookie on bootstrap, or a
-          // dead one) — the expected state, not a form error to render.
           if (isRefresh) {
-            state.status = "idle";
-            state.error = null;
+            // Another auth request still in flight owns status/error; a
+            // settling refresh must not clobber its loading state or error.
+            if (Object.keys(state.pendingEpochs).length > 0) return;
+            // No cookie at all (anonymous bootstrap): the expected state,
+            // not a form error to render.
+            if (action.payload.code === "missing_refresh_token") {
+              state.status = "idle";
+              state.error = null;
+              return;
+            }
+            // A cookie existed but is dead/revoked/reused: the session is
+            // gone — say so generically, without echoing server internals.
+            state.status = "error";
+            state.error = {
+              code: "session_expired",
+              message: "Your session has expired. Please sign in again.",
+              status: 401,
+            };
             return;
           }
         }
