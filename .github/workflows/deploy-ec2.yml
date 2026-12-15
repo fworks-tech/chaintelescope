@@ -60,16 +60,17 @@ jobs:
       - name: Setup QEMU (buildx multi-arch)
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
 
-      - name: Build e push da imagem multi-arch (tag sha do checkout + latest)
+      - name: Build e push da imagem multi-arch (tags exclusivas da EC2)
         env:
           REGISTRY: ${{ steps.ecr.outputs.registry }}
           SHA: ${{ steps.target.outputs.sha }}
         run: |
           IMAGE="$REGISTRY/$ECR_REPOSITORY"
-          # The t4g instance is ARM64 and ECS (Fargate) is x86_64; both share
-          # this repository, so publish one multi-arch manifest for both.
+          # EC2-only tag namespace: never touch `latest` or the bare SHA tag,
+          # which the ECS workflow owns — a publish-only EC2 run must not be
+          # able to change what a concurrent ECS deployment pulls.
           docker buildx build --platform linux/amd64,linux/arm64 --push \
-            -f apps/api/Dockerfile -t "$IMAGE:$SHA" -t "$IMAGE:latest" .
+            -f apps/api/Dockerfile -t "$IMAGE:ec2-$SHA" -t "$IMAGE:ec2-latest" .
 
       - name: Aplicar na instância via SSM
         id: ssm
@@ -80,7 +81,7 @@ jobs:
           python3 - <<'PY'
           import json, os, pathlib, subprocess
           script = pathlib.Path("infra/ec2/deploy.sh").read_text()
-          commands = [f"export IMAGE_TAG={os.environ['SHA']}"] + script.splitlines()
+          commands = [f"export IMAGE_TAG=ec2-{os.environ['SHA']}"] + script.splitlines()
           # Bound the remote run to the polling window below; the wait step
           # also cancels the command if it gives up waiting.
           params = {"commands": commands, "executionTimeout": ["540"]}

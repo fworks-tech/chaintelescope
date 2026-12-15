@@ -3,6 +3,9 @@
 # Expects: IMAGE_TAG env (set by the workflow), /opt/ct/env.sh (user-data),
 # docker + awscli installed by user-data.
 set -euo pipefail
+# .env holds DB password + JWT secret + pepper: restrict from creation
+# (the Python child below inherits this umask).
+umask 077
 cd /opt/ct
 # shellcheck disable=SC1091
 set -a
