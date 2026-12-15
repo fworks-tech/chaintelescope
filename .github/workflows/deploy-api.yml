@@ -1,0 +1,128 @@
+name: Deploy API (ECS)
+
+# Manual por desenho: deploy de produção não dispara sozinho em push.
+# Pré-requisitos únicos (uma vez, ver infra/README.md "GitHub Actions deploy"):
+# role IAM assumível via OIDC do GitHub (vars.AWS_DEPLOY_ROLE_ARN) e os ARNs
+# explícitos do cluster/serviço (vars.ECS_CLUSTER_ARN / vars.ECS_SERVICE_ARN).
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Ref a deployar (default: branch atual)"
+        required: false
+        type: string
+      deploy_service:
+        description: "Publicar imagem e rolar o serviço; desmarque para só publicar (migrations manuais na imagem nova, depois rode de novo marcando)"
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: deploy-api
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
+      ECR_REPOSITORY: chaintelescope/api
+      ECS_CLUSTER_ARN: ${{ vars.ECS_CLUSTER_ARN }}
+      ECS_SERVICE_ARN: ${{ vars.ECS_SERVICE_ARN }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: Resolver alvo explícito e commit
+        id: target
+        run: |
+          if [ -z "$ECS_CLUSTER_ARN" ] || [ -z "$ECS_SERVICE_ARN" ]; then
+            echo "::error::vars.ECS_CLUSTER_ARN / vars.ECS_SERVICE_ARN não configurados"
+            exit 1
+          fi
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Configure AWS credentials (OIDC, sem access key)
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Login no ECR
+        id: ecr
+        uses: aws-actions/amazon-ecr-login@4e2d8e39d7a39068ab482ed3757ebcfbe06f5e47 # v2
+
+      - name: Build e push da imagem (tag sha do checkout + latest)
+        env:
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
+          SHA: ${{ steps.target.outputs.sha }}
+        run: |
+          IMAGE="$REGISTRY/$ECR_REPOSITORY"
+          docker build -f apps/api/Dockerfile -t "$IMAGE:$SHA" -t "$IMAGE:latest" .
+          docker push "$IMAGE:$SHA"
+          docker push "$IMAGE:latest"
+
+      - name: Redeploy do serviço ECS (captura o deployment PRIMARY)
+        id: deploy
+        if: inputs.deploy_service
+        run: |
+          DEPLOYMENT_ID=$(aws ecs update-service \
+            --cluster "$ECS_CLUSTER_ARN" --service "$ECS_SERVICE_ARN" \
+            --region "$AWS_REGION" --force-new-deployment \
+            --query "service.deployments[?status=='PRIMARY'].id | [0]" --output text)
+          if [ -z "$DEPLOYMENT_ID" ] || [ "$DEPLOYMENT_ID" = "None" ]; then
+            echo "::error::nenhum deployment PRIMARY retornado"
+            exit 1
+          fi
+          echo "deployment_id=$DEPLOYMENT_ID" >> "$GITHUB_OUTPUT"
+          echo "Deployment: $DEPLOYMENT_ID"
+
+      - name: Aguardar ESTE deployment concluir (rollback = falha)
+        if: inputs.deploy_service
+        env:
+          DEPLOYMENT_ID: ${{ steps.deploy.outputs.deployment_id }}
+        run: |
+          for i in $(seq 1 60); do
+            STATE=$(aws ecs describe-services \
+              --cluster "$ECS_CLUSTER_ARN" --service "$ECS_SERVICE_ARN" \
+              --region "$AWS_REGION" --include DEPLOYMENTS \
+              --query "services[0].deployments[?id=='$DEPLOYMENT_ID'].rolloutState" \
+              --output text)
+            echo "rolloutState: ${STATE:-sumiu}"
+            case "$STATE" in
+              COMPLETED) echo "deployment OK"; exit 0 ;;
+              FAILED) echo "::error::deployment falhou (ver rolloutStateReason)"; exit 1 ;;
+              "") echo "::error::deployment não está mais listado — rollback ou cancelado"; exit 1 ;;
+            esac
+            sleep 20
+          done
+          echo "::error::timeout aguardando o deployment" >&2
+          exit 1
+
+      - name: Smoke no hostname público
+        if: inputs.deploy_service
+        run: |
+          for i in 1 2 3 4 5 6; do
+            if curl -fsS "https://api.chaintelescope.flabs.tech/healthz"; then
+              echo "healthz OK"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "healthz falhou após o deploy" >&2
+          exit 1
+
+      - name: Smoke de rota real (/api/news)
+        if: inputs.deploy_service
+        run: |
+          BODY=$(curl -fsS "https://api.chaintelescope.flabs.tech/api/news")
+          case "$BODY" in
+            "["*) echo "/api/news OK" ;;
+            *) echo "::error::/api/news não retornou array JSON"; exit 1 ;;
+          esac
