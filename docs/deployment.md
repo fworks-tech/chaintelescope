@@ -9,10 +9,9 @@ deploy order, GitHub Actions setup, cutover steps) lives in
 | Surface | Where | Notes |
 |---------|-------|-------|
 | Web (`chaintelescope.flabs.tech`) | Vercel (`apps/web/vercel.json` rewrites) | `/api/*`, `/auth/*`, `/scans*`, `/newsletter/subscribe` rewrite to `https://api.chaintelescope.flabs.tech`; `/paper/*` rewrites there only for API-style requests (see note below); everything else serves the SPA |
-| API (production path) | ECS Fargate behind an ALB (HTTPS via ACM) | `buildApi` in CDK; manual deploy via `.github/workflows/deploy-api.yml` (OIDC, image `<sha>`+`latest`, PRIMARY rollout poll, `/healthz` + `/api/news` smokes) |
-| API (EC2 candidate) | Single t4g.micro + Elastic IP + Caddy, existing RDS | Deployed and receiving SSM app deploys since 2026-12-15 (`deploy-ec2.yml`, `ec2-<sha>` image tags); **not yet serving** — DNS still points at the ALB until the cutover in #244 |
-| Database | RDS Postgres 16 (`db.t4g.micro`, single-AZ) | Shared by ECS and EC2 paths; backups are the RDS baseline only |
-| News ingest | Python job on ECS, EventBridge `cron(0 * * * ? *)` hourly | Writes `news_items` from rights-approved sources; disable-rule → push images → deploy → verify → re-enable protocol in `infra/README.md` |
+| API (production path) | Single t4g.micro + Elastic IP + Caddy (automatic Let's Encrypt HTTPS), same ECR repo | Manual deploy via `.github/workflows/deploy-ec2.yml` (OIDC → SSM SendCommand; image `ec2-<sha>`/`ec2-latest`; on-instance `/healthz` check + public `/healthz` + `/api/news` smokes). Serving since the DNS cutover on 2026-12-16 (#244) |
+| Database | RDS Postgres 16 (`db.t4g.micro`, single-AZ) | Backups are the RDS baseline only |
+| News ingest | Python job on the same EC2 instance, EventBridge `cron(0 * * * ? *)` hourly → SSM SendCommand | Writes `news_items` from rights-approved sources; disable-rule → push images → deploy → verify → re-enable protocol in `infra/README.md` |
 | Legacy Streamlit | `apps/python/` (Streamlit Community Cloud URL in root README) | Feature-frozen reference UI; not the production path |
 
 > `/paper/*` is conditionally rewritten: it reaches the API when the request
@@ -24,40 +23,40 @@ deploy order, GitHub Actions setup, cutover steps) lives in
 
 ## Deploying the API
 
-Both paths publish the same ECR repository (`chaintelescope/api`) but under
-disjoint tag namespaces — ECS owns `latest` + bare `<sha>`, EC2 owns
-`ec2-<sha>` + `ec2-latest` — so a publish-only run on one path can never
-change what the other pulls.
+Single deploy path, publishing to the `chaintelescope/api` ECR repository
+under the `ec2-<sha>` / `ec2-latest` tags (the retired ECS workflow owned
+`latest` + bare `<sha>`; those tags are no longer updated):
 
-- **ECS (current production):** dispatch *Deploy API (ECS)* from `main`.
-  The workflow does **not** run migrations — never roll an image whose
-  migrations have not run. For a release with a new migration, follow
-  publish-before-migrate (detail in `infra/README.md`): dispatch with
-  `deploy_service=false` to publish only, run the one-off migration task
-  against the new image, then dispatch again with `deploy_service=true`
-  using the **same full SHA** to roll the service. A failed PRIMARY
-  rollout fails the run.
-- **EC2 (candidate):** dispatch *Deploy API (EC2 demo)* from `main`.
+- **EC2 (production):** dispatch *Deploy API (EC2 demo)* from `main`.
   `deploy_service=false` publishes only; `true` also applies via SSM
   SendCommand (pull → materialize `.env` from Secrets Manager → migrations →
-  compose up → local `/healthz` check on the instance).
+  compose up → local `/healthz` check on the instance). For a release with
+  a new migration, follow publish-before-migrate (detail in
+  `infra/README.md`): publish-only dispatch first, then a full dispatch
+  with the **same full SHA** — the deploy script migrates before
+  `compose up`, so never apply an image whose migrations have not run.
 
 > Infrastructure changes go through CDK (`infra/`). When re-deploying the
-> existing stack, pass the production `WEB_ORIGIN` and
-> `API_CERTIFICATE_ARN` explicitly — see the warning in `infra/README.md`;
-> an unset certificate downgrades the ALB HTTPS listener to HTTP.
+> existing stack, pass the production `WEB_ORIGIN` explicitly (both web
+> hosts) — a changed value rewrites user-data and, with
+> `userDataCausesReplacement: true`, replaces the instance (same Elastic
+> IP; refresh `EC2_INSTANCE_ID` afterwards). The AMI is pinned in
+> `lib/ec2-demo.ts` so deploys do not replace the instance on AL2023
+> rotation.
 
-## Cutover to EC2 (#244)
+## Cutover to EC2 (#244, completed 2026-12-16)
 
 1. Additive `cdk deploy` (done 2026-12-15) and repo variables
    `AWS_DEPLOY_ROLE_ARN_EC2` / `EC2_INSTANCE_ID` from stack outputs.
 2. Publish-only dispatch, then a full dispatch (same full SHA).
-3. Replace the `api.chaintelescope.flabs.tech` CNAME (→ ALB) with an A
+3. Replaced the `api.chaintelescope.flabs.tech` CNAME (→ ALB) with an A
    record to the EC2 Elastic IP (stack output `Ec2DemoElasticIp`); Caddy
-   then obtains its certificate. Rollback is the reverse DNS change.
-4. Verify `/healthz` + `/api/news` and an authenticated paper-strategy save
-   on the hostname, then decommission ECS/ALB as a separate change
-   (keep RDS and the ECR repository; the EIP and alarms follow the stack).
+   obtained its certificate (restart the caddy container if it sits in
+   ACME backoff from pre-DNS failures).
+4. Verified `/healthz` + `/api/news` and an authenticated paper-strategy
+   save on the hostname, then decommissioned ECS/ALB (kept RDS and the
+   ECR repository; the EIP stayed, the four ECS/ALB alarms went away).
+   Rollback is now a stack redeploy, not a DNS flip.
 
 ## Local runs
 

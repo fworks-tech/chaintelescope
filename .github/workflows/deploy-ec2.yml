@@ -1,8 +1,9 @@
 name: Deploy API (EC2 demo)
 
-# Manual dispatch, same contract as deploy-api.yml: OIDC assume, build/push
-# the image to ECR, then drive the instance over SSM (no SSH ingress).
-# One-time setup + cutover order: infra/README.md "EC2 demo migration".
+# Manual dispatch: OIDC assume, build/push the image to ECR, then drive
+# the instance over SSM (no SSH ingress). Runbook: infra/README.md
+# "EC2 instance" (the retired ECS workflow's publish-before-migrate
+# contract lives on here).
 on:
   workflow_dispatch:
     inputs:

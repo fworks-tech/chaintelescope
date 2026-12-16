@@ -60,7 +60,7 @@ Node:
 - `packages/openapi/` is generated, never hand-edited: `pnpm api:openapi` builds shared/api and reads `server.table()` + Joi `describe()`. CI's build job regenerates it and fails on `git diff`. `apps/api/test/matrix.integration.test.ts` pins every route's statuses and cross-checks its route list against `server.table()`; add a row with every new route.
 - `packages/shared` — contracts: `canonicalize`, `digestsEqual`, `HEALTH_PATH`, the Joi request schemas in `validation.ts`, and the opaque `(created_at, id)` cursor in `cursor.ts`
 - `apps/api/bench/` — `main-thread-vs-pool.mjs` (worker-vs-main JSON parse); not wired into CI
-- `infra/` — CDK TypeScript (`bin/app.ts`, `lib/{network,data,api,observability}.ts`); `cdk synth --strict` needs no credentials, deploys are manual (see `infra/README.md`)
+- `infra/` — CDK TypeScript (`bin/app.ts`, `lib/{network,data,ec2-demo,jobs,observability}.ts`); `cdk synth --strict` needs no credentials, deploys are manual (see `infra/README.md`)
 - `docs/spec/` — canonical specs (`tasks/` retired in ADR-0008)
 
 Python:
@@ -81,7 +81,7 @@ Python:
 ## Config & secrets
 
 - Python UI: Streamlit secrets → env vars → defaults. Real vars read: `MARKET_PROVIDER`, `MARKET_REQUEST_TIMEOUT_SECONDS`, `NEWSLETTER_*`, `CORS_ORIGINS`. News sources come from the rights-gated generated registry, not `NEWS_FEED_URLS`. See `docs/configuration.md`.
-- Python news job: reads `DATABASE_URL` or `PGHOST`/`PGPORT`/`PGUSER`/`PGPASSWORD`/`PGDATABASE`; ECS injects the `PG*` secrets. Sources come from the same rights-gated registry.
+- Python news job: reads `DATABASE_URL` or `PGHOST`/`PGPORT`/`PGUSER`/`PGPASSWORD`/`PGDATABASE`; on the EC2 instance it runs hourly via SSM (`lib/jobs.ts`) with the `/opt/ct/.env` materialised by the deploy script from the RDS secret. Sources come from the same rights-gated registry.
 - Node: validated once in `apps/api/src/env.ts` (`NODE_ENV`, `HOST`, `PORT`, `DATABASE_URL` or `PGHOST`/`PGPORT`/`PGUSER`/`PGPASSWORD`/`PGDATABASE` parts, `JWT_ACCESS_SECRET`, `JWT_ACCESS_TTL`, `JWT_REFRESH_TTL_DAYS`, `ARGON2_PEPPER`, `SCAN_DAEMON_ENABLED`, `SCAN_POLL_INTERVAL_MS`, `SCAN_CONCURRENCY`, `PAPER_LIVE_ENABLED`, `PAPER_LIVE_POLL_INTERVAL_MS`, `CORS_ORIGINS`, `MARKET_PROVIDER`, `MARKET_REQUEST_TIMEOUT_SECONDS`). Nothing loads `.env` automatically — use `node --env-file`.
 - Never commit `.env`, `.streamlit/secrets.toml`, or real peppers/JWT secrets.
 - The model is written down: `docs/security/threat-model.md` (assets, boundaries, attacks, OWASP mapping) and `docs/security/secrets.md` (every variable above, rotation, leak impact). Read them before adding a secret or an outbound integration.

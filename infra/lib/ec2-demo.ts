@@ -18,14 +18,14 @@ interface Ec2DemoProps {
 }
 
 /**
- * Single-instance demo deployment: one t4g.micro running the API (ECR image)
+ * Single-instance deployment: one t4g.micro running the API (ECR image)
  * + Postgres on the existing RDS, behind Caddy (automatic HTTPS). Replaces
  * ALB+Fargate (~$35/mo) with ~$8/mo for a single-user workload.
  *
- * This construct only *adds* resources; the ECS stack stays untouched until
- * an explicit cutover (DNS flip) and decommission (see infra/README.md).
- * Deploys run through SSM SendCommand from GitHub Actions
- * (.github/workflows/deploy-ec2.yml) — no SSH ingress at all.
+ * Production API host since the Dec 2026 DNS cutover (#244); the ECS/ALB
+ * stack was decommissioned in the same change. Deploys run through SSM
+ * SendCommand from GitHub Actions (.github/workflows/deploy-ec2.yml) —
+ * no SSH ingress at all. The hourly news writer also runs here (jobs.ts).
  */
 export function buildEc2Demo(
   stack: Stack,
@@ -58,6 +58,13 @@ export function buildEc2Demo(
   // oxlint-disable-next-line no-non-null-assertion
   data.db.secret!.grantRead(instanceRole);
   repo.grantPull(instanceRole);
+  // The hourly news writer (jobs.ts) runs its image from this instance.
+  const newsRepo = ecr.Repository.fromRepositoryName(
+    stack,
+    "NewsRepoForEc2",
+    "chaintelescope/news-job",
+  );
+  newsRepo.grantPull(instanceRole);
 
   const securityGroup = new ec2.SecurityGroup(stack, "Ec2DemoSg", {
     vpc: network.vpc,
@@ -123,10 +130,13 @@ export function buildEc2Demo(
       ec2.InstanceClass.BURSTABLE4_GRAVITON,
       ec2.InstanceSize.MICRO,
     ),
-    machineImage: new ec2.AmazonLinuxImage({
-      generation: ec2.AmazonLinuxGeneration.AMAZON_LINUX_2023,
-      edition: ec2.AmazonLinuxEdition.STANDARD,
-      cpuType: ec2.AmazonLinuxCpuType.ARM_64,
+    // shortcut: pinned to the AMI the live instance was created with, so a
+    // stack deploy never replaces the instance just because AL2023 rotated
+    // its "latest" image. Upgrade deliberately (accept the documented
+    // replacement + re-dispatch flow) before this AMI's 2027-03-11
+    // deprecation; single-region stack, so one hard-coded ID is enough.
+    machineImage: ec2.MachineImage.genericLinux({
+      "us-east-1": "ami-04551ee2e173d09f3",
     }),
     vpc: network.vpc,
     vpcSubnets: { subnetType: ec2.SubnetType.PUBLIC },
@@ -145,6 +155,14 @@ export function buildEc2Demo(
         }),
       },
     ],
+  });
+
+  // Hardcoded-AMI template warning, acknowledged: the pin above is the
+  // point (see the machineImage comment), not an oversight.
+  cdk.Validations.of(instance).acknowledge({
+    id: "CloudFormation-Validate::W9010",
+    reason:
+      "AMI pinned to the deployed image to avoid instance replacement on AL2023 rotation; upgrade deliberately before its 2027-03-11 deprecation",
   });
 
   const elasticIp = new ec2.CfnEIP(stack, "Ec2DemoEip", { domain: "vpc" });

@@ -65,7 +65,7 @@ All gates, in order: [`AGENTS.md`](AGENTS.md). CI runs the same gates on every p
 - `apps/web/` — React + Vite SPA (Dashboard, News, Login, paper-trading builder/backtest/live pages; Redux Toolkit stores for auth, news and paper)
 - `packages/shared/` — runtime-free TypeScript contracts shared by server and client
 - `packages/openapi/` — generated OpenAPI spec (never hand-edit; `pnpm api:openapi`)
-- `infra/` — AWS CDK (ECS Fargate + RDS + ALB + alarms, plus an EC2 demo candidate deployed Dec 2026 pending DNS cutover; see [`infra/README.md`](infra/README.md))
+- `infra/` — AWS CDK (single EC2 instance + Caddy + RDS + alarms; production since the Dec 2026 cutover that decommissioned ECS/ALB; see [`infra/README.md`](infra/README.md))
 - `docs/` — architecture, configuration, ADRs, port inventory ([index](docs/README.md))
 
 ## Docs
