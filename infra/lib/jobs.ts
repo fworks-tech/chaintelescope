@@ -1,39 +1,36 @@
-import * as ec2 from "aws-cdk-lib/aws-ec2";
 import * as ecr from "aws-cdk-lib/aws-ecr";
-import * as ecs from "aws-cdk-lib/aws-ecs";
 import * as events from "aws-cdk-lib/aws-events";
 import * as targets from "aws-cdk-lib/aws-events-targets";
+import * as iam from "aws-cdk-lib/aws-iam";
 import * as logs from "aws-cdk-lib/aws-logs";
 import type { Stack } from "aws-cdk-lib";
-import { DB_NAME } from "./data.js";
-import type { DataOutput } from "./data.js";
-import type { NetworkOutput } from "./network.js";
+import type { Ec2DemoOutput } from "./ec2-demo.js";
 
 export interface JobsOutput {
   /** Hourly RSS ingest rule; observability alarms on its failed invocations. */
   readonly newsRule: events.Rule;
-  /** Writer logs; observability counts Python tracebacks in it. */
+  /** Writer logs (SSM command output); observability counts tracebacks. */
   readonly logGroup: logs.LogGroup;
 }
 
 /**
- * Hourly Python news ingest as a run-to-complete Fargate task, triggered by
- * EventBridge. Same out-of-stack image pattern as the API: pre-create
- * `chaintelescope/news-job` and push `:latest` by hand (infra/README.md) —
- * the task needs the image before its first run, which an in-stack repo
- * cannot provide.
- *
- * No NAT gateway in this VPC, so the task runs in public subnets with a
- * public IP (ECR pulls + RSS fetches need internet); Postgres stays in
- * isolated subnets and only opens 5432 to the job security group.
+ * Hourly Python news ingest on the EC2 demo instance: EventBridge invokes
+ * SSM SendCommand (AWS-RunShellScript) at minute 0, which pulls the writer
+ * image (`chaintelescope/news-job:latest`, multi-arch — pre-created repo,
+ * pushed by hand per infra/README.md) and runs it with the instance's
+ * `/opt/ct/.env`, materialised by the deploy script with the PG* parts.
  * Writes are idempotent (`ON CONFLICT (content_hash) DO NOTHING`), so an
  * at-least-once rerun after a failed invocation is safe.
+ *
+ * Replaces the former run-to-complete Fargate task when ECS was
+ * decommissioned (#244): the instance already has the DB route, secrets
+ * access, and ECR pull (grant in ec2-demo.ts), so no extra network/SG
+ * surface is needed. Command stdout/stderr lands in the log group below
+ * via SSM's CloudWatchLoggingInfo.
  */
 export function buildNewsJob(
   stack: Stack,
-  network: NetworkOutput,
-  data: DataOutput,
-  cluster: ecs.Cluster,
+  ec2Demo: Ec2DemoOutput,
 ): JobsOutput {
   const repo = ecr.Repository.fromRepositoryName(
     stack,
@@ -44,64 +41,50 @@ export function buildNewsJob(
   const logGroup = new logs.LogGroup(stack, "NewsJobLogGroup", {
     // Explicit name: the runbook tails this group, and the failure alarm
     // filters it. A CFN-generated name would break both.
-    logGroupName: "/aws/ecs/news-job",
+    logGroupName: "/aws/ssm/news-job",
     retention: logs.RetentionDays.ONE_WEEK,
   });
+  // The SSM agent streams command output to CloudWatch as the instance.
+  logGroup.grantWrite(ec2Demo.instance.role);
 
-  const taskDef = new ecs.FargateTaskDefinition(stack, "NewsJobTask", {
-    cpu: 256,
-    memoryLimitMiB: 512,
-  });
-
-  taskDef.addContainer("writer", {
-    image: ecs.ContainerImage.fromEcrRepository(repo, "latest"),
-    command: ["python", "-m", "src.data.news.writer"],
-    environment: {
-      PGHOST: data.db.dbInstanceEndpointAddress,
-      PGPORT: data.db.dbInstanceEndpointPort,
-      PGDATABASE: DB_NAME,
-    },
-    secrets: {
-      PGUSER: ecs.Secret.fromSecretsManager(
-        // Set by fromGeneratedSecret in data.ts, so always present.
-        // oxlint-disable-next-line no-non-null-assertion
-        data.db.secret!,
-        "username",
-      ),
-      PGPASSWORD: ecs.Secret.fromSecretsManager(
-        // oxlint-disable-next-line no-non-null-assertion
-        data.db.secret!,
-        "password",
-      ),
-    },
-    logging: ecs.LogDrivers.awsLogs({
-      logGroup,
-      streamPrefix: "news-job",
-    }),
-  });
-
-  const jobSg = new ec2.SecurityGroup(stack, "NewsJobSg", {
-    vpc: network.vpc,
-    description: "News ingest task: egress only, RDS opens 5432 to it",
-  });
-  data.db.connections.allowFrom(
-    jobSg,
-    ec2.Port.tcp(5432),
-    "News job to Postgres",
-  );
+  const registryHost =
+    `${stack.account}.dkr.ecr.${stack.region}.amazonaws.com`;
+  const image = `${repo.repositoryUri}:latest`;
+  const commands = [
+    "set -e",
+    "cd /opt/ct",
+    `aws ecr get-login-password --region ${stack.region} | docker login --username AWS --password-stdin ${registryHost} >/dev/null`,
+    `docker pull ${image}`,
+    // Image CMD is `python -m src.data.news.writer`; .env carries PG*.
+    `docker run --rm --env-file /opt/ct/.env ${image}`,
+  ];
 
   const newsRule = new events.Rule(stack, "NewsJobSchedule", {
     description: "Hourly news ingest (RSS feeds into news_items)",
     schedule: events.Schedule.cron({ minute: "0" }),
   });
   newsRule.addTarget(
-    new targets.EcsTask({
-      cluster,
-      taskDefinition: taskDef,
-      taskCount: 1,
-      subnetSelection: { subnetType: ec2.SubnetType.PUBLIC },
-      assignPublicIp: true,
-      securityGroups: [jobSg],
+    new targets.AwsApi({
+      service: "SSM",
+      action: "SendCommand",
+      parameters: {
+        DocumentName: "AWS-RunShellScript",
+        TimeoutSeconds: 900,
+        InstanceIds: [ec2Demo.instance.instanceId],
+        Parameters: { commands },
+        CloudWatchLoggingInfo: {
+          Events: ["Success", "Failed"],
+          LogGroupName: logGroup.logGroupName,
+        },
+      },
+      policyStatement: new iam.PolicyStatement({
+        actions: ["ssm:SendCommand"],
+        resources: [
+          `arn:aws:ssm:${stack.region}::document/AWS-RunShellScript`,
+          `arn:aws:ssm:${stack.region}:${stack.account}:managed-instance/${ec2Demo.instance.instanceId}`,
+          `arn:aws:ec2:${stack.region}:${stack.account}:instance/${ec2Demo.instance.instanceId}`,
+        ],
+      }),
     }),
   );
 

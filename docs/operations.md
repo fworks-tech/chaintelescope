@@ -1,10 +1,10 @@
 # Operations Runbook
 
-> **Status:** production today is Vercel (web) + ECS Fargate/ALB (API) + RDS,
-> with an EC2 demo candidate deployed alongside pending the DNS cutover in
-> #244. The authoritative deploy/verify runbook is
-> [`infra/README.md`](../infra/README.md); the Streamlit/Docker sections
-> below describe the legacy local stack only.
+> **Status:** production today is Vercel (web) + a single EC2 instance
+> (API, Caddy HTTPS, hourly news writer via SSM) + RDS. ECS/ALB were
+> decommissioned in the Dec 2026 cutover (#244). The authoritative
+> deploy/verify runbook is [`infra/README.md`](../infra/README.md); the
+> Streamlit/Docker sections below describe the legacy local stack only.
 
 Production runbook for ChainTelescope. Covers health checks, monitoring, backups, incident response, and common maintenance tasks.
 
@@ -14,15 +14,19 @@ Production runbook for ChainTelescope. Covers health checks, monitoring, backups
 curl -fsS https://api.chaintelescope.flabs.tech/healthz   # {"status":"ok"}
 curl -fsS https://chaintelescope.flabs.tech/api/news | head -c 200
 curl -s -o /dev/null -w "%{http_code}\n" https://chaintelescope.flabs.tech/   # SPA shell only — see note below
-aws ecs describe-services --cluster <cluster> --service <service> \
-  --region us-east-1 --query 'services[0].{status:status,running:runningCount,desired:desiredCount}'
+aws ec2 describe-instances --instance-ids <Ec2DemoInstanceId> \
+  --region us-east-1 --query 'Reservations[0].Instances[0].State.Name'
+aws ssm describe-instance-information --region us-east-1 \
+  --filters Key=InstanceIds,Values=<Ec2DemoInstanceId> \
+  --query 'InstanceInformationList[0].PingStatus'
 aws events describe-rule --name <NewsJobSchedule> --region us-east-1 \
   --query '{state:State,schedule:ScheduleExpression}'
 ```
 
-The EC2 candidate additionally self-checks `GET /healthz` on-instance during
-every SSM deploy (the public hostname still resolves to the ALB until
-cutover, so the workflow smokes alone cannot prove the instance healthy).
+Every SSM deploy also self-checks `GET /healthz` on-instance before the
+workflow's public smokes run. News-job runs land in the
+`/aws/ssm/news-job` CloudWatch log group (SSM command output); the
+traceback metric filter there pages the same SNS topic as before.
 
 The web-host check above only proves the Vercel SPA shell loads: the
 web rewrite sends unknown paths such as `/readyz` to `/index.html`, so a
