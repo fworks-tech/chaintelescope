@@ -57,13 +57,14 @@ export function buildNewsJob(
   // must be allowed or SSM silently disables output streaming.
   // DescribeLogGroups does not support resource-level scoping.
   logGroup.grantWrite(ec2Demo.instance.role);
-  ec2Demo.instance.role.addToPolicy(
+  const instanceRole = ec2Demo.instance.role as iam.Role;
+  instanceRole.addToPolicy(
     new iam.PolicyStatement({
       actions: ["logs:CreateLogGroup"],
       resources: [logGroup.logGroupArn],
     }),
   );
-  ec2Demo.instance.role.addToPolicy(
+  instanceRole.addToPolicy(
     new iam.PolicyStatement({
       actions: ["logs:DescribeLogGroups"],
       resources: ["*"],
