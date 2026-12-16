@@ -25,7 +25,7 @@ pnpm test:integration   # needs a DATABASE_URL
 
 Docs: `node scripts/check-docs.mjs` must pass (links resolve, ADR/spec index complete).
 
-Coverage is advisory, not a gate: `pnpm test:coverage` (API/Node suites)
+Coverage is advisory, not a gate: `pnpm test:coverage` (API + web suites)
 prints per-file percentages; CI uploads the report as an artifact. There
 is no threshold — a number that gates gets gamed. Watch the trend in the
 CI artifacts instead of chasing a percentage here.

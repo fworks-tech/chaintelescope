@@ -23,18 +23,21 @@ updates:
     directory: "/apps/python"
     schedule:
       interval: "weekly"
-      day: "monday"
+      day: "wednesday"
     groups:
       python-dependencies:
         patterns:
           - "*"
+        update-types:
+          - "minor"
+          - "patch"
     open-pull-requests-limit: 5
 
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
       interval: "weekly"
-      day: "monday"
+      day: "friday"
     groups:
       actions:
         patterns:

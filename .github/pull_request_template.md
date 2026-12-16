@@ -28,9 +28,10 @@ pnpm -r typecheck && pnpm -r lint
 pnpm test            # add pnpm test:integration with DATABASE_URL for DB suites
 ```
 
-Python (from `apps/python/`):
+Python (from `apps/python/`, creates a venv if none exists):
 
 ```bash
+python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 streamlit run app.py
 ```

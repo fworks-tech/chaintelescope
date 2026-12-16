@@ -96,8 +96,11 @@ jobs:
         run: pnpm test
 
       # Advisory only — CONTRIBUTING.md: coverage is a trend, not a gate.
+      # continue-on-error so a coverage-tooling failure (reporter/provider
+      # crash) cannot fail the job when the tests themselves passed.
       - name: Coverage report
         if: always()
+        continue-on-error: true
         run: pnpm test:coverage
 
       - name: Upload coverage report
