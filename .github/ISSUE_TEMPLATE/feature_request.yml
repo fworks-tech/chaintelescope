@@ -1,0 +1,30 @@
+name: Feature Request
+description: New capability or improvement — state the problem first
+title: "feat: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    attributes:
+      label: Problem
+      description: What hurts today, for whom? A feature without a problem statement gets sent back.
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Proposed change
+      description: The smallest version that solves it. Note anything explicitly out of scope.
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Stack and surface
+      description: Python app, Node API, web, infra — and which gates would prove it (see CONTRIBUTING.md).
+      placeholder: "Node API + web; gates: pnpm test, typecheck"
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Gates / verification plan
+      description: How will we know it works? Name the exact commands or manual checks.
+    validations:
+      required: true

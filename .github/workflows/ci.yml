@@ -95,6 +95,21 @@ jobs:
       - name: Run unit tests
         run: pnpm test
 
+      # Advisory only — CONTRIBUTING.md: coverage is a trend, not a gate.
+      - name: Coverage report
+        if: always()
+        run: pnpm test:coverage
+
+      - name: Upload coverage report
+        if: always()
+        uses: actions/upload-artifact@330a01c4904aa5d3a78ca2262e310b0c1a5a9f3a # v7
+        with:
+          name: coverage
+          path: |
+            apps/api/coverage
+            apps/web/coverage
+          if-no-files-found: ignore
+
       - name: Run integration tests
         run: pnpm test:integration
 

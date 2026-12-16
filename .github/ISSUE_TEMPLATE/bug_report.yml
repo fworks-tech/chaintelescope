@@ -1,0 +1,37 @@
+name: Bug Report
+description: Something is broken — repro steps and gate output required
+title: "fix: "
+labels: ["bug"]
+body:
+  - type: textarea
+    attributes:
+      label: Reproduction
+      description: Exact steps (or a minimal request/command) that trigger the bug. No repro, no fix priority.
+      placeholder: |
+        1. ...
+        2. ...
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Expected vs actual
+      placeholder: |
+        Expected: ...
+        Actual: ...
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Environment
+      description: Stack and surface (Node API / web / Python), commit SHA, OS if relevant. Never paste secrets.
+      placeholder: apps/api @ <sha>, ...
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Gate output
+      description: Relevant test/lint output (trimmed). For CI failures, link the run instead.
+      placeholder: |
+        pnpm test / ruff output here
+    validations:
+      required: true

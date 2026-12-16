@@ -18,14 +18,19 @@ Main areas touched:
 - [ ] automation
 
 ## Instructions
-How can a reviewer run and verify this change locally?
+How can a reviewer run and verify this change locally? Pick the stack(s) touched:
 
-```powershell
-git fetch origin
-git checkout <branch-name>
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install --upgrade pip
+Node (see `CONTRIBUTING.md` for the full gate list):
+
+```bash
+pnpm install && pnpm build
+pnpm -r typecheck && pnpm -r lint
+pnpm test            # add pnpm test:integration with DATABASE_URL for DB suites
+```
+
+Python (from `apps/python/`):
+
+```bash
 pip install -r requirements.txt
 streamlit run app.py
 ```
