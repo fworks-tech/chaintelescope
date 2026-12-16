@@ -42,8 +42,9 @@ CI artifacts instead of chasing a percentage here.
 `.vscode/` is committed selectively: `extensions.json` (recommended
 extensions) and `settings.json` (format-on-save, Ruff for Python,
 unittest over pytest) are tracked; everything else under `.vscode/` is
-gitignored. Same spirit for the root `.env.example` template — see
-`apps/api/.env.example` for the Node API's required variables.
+gitignored. Same spirit for the env templates: `apps/api/.env.example`
+is the tracked template for the Node API's required variables (there is
+no root-level one).
 
 ## What not to send
 

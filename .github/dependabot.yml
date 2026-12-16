@@ -12,13 +12,11 @@ updates:
       production-dependencies:
         patterns:
           - "*"
-        dependency-types:
-          - "production"
+        dependency-type: "production"
       development-dependencies:
         patterns:
           - "*"
-        dependency-types:
-          - "development"
+        dependency-type: "development"
     open-pull-requests-limit: 5
 
   - package-ecosystem: "pip"
