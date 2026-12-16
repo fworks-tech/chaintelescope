@@ -1,0 +1,45 @@
+# Weekly dependency updates, grouped per ecosystem. Directories follow the
+# pnpm workspace: a single npm entry at the root covers every package
+# (pnpm-lock.yaml is the lockfile). Pip covers the Python app only.
+version: 2
+updates:
+  - package-ecosystem: "npm"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    groups:
+      production-dependencies:
+        patterns:
+          - "*"
+        dependency-type: "production"
+      development-dependencies:
+        patterns:
+          - "*"
+        dependency-type: "development"
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: "pip"
+    directory: "/apps/python"
+    schedule:
+      interval: "weekly"
+      day: "wednesday"
+    groups:
+      python-dependencies:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "friday"
+    groups:
+      actions:
+        patterns:
+          - "*"
+    open-pull-requests-limit: 5

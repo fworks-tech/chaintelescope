@@ -19,4 +19,7 @@ cdk.out/
 coverage/
 .prof/
 .opencode/
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
 

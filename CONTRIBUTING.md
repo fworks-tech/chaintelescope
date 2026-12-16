@@ -25,12 +25,26 @@ pnpm test:integration   # needs a DATABASE_URL
 
 Docs: `node scripts/check-docs.mjs` must pass (links resolve, ADR/spec index complete).
 
+Coverage is advisory, not a gate: `pnpm test:coverage` (API + web suites)
+prints per-file percentages; CI uploads the report as an artifact. There
+is no threshold — a number that gates gets gamed. Watch the trend in the
+CI artifacts instead of chasing a percentage here.
+
 ## Commits and PRs
 
 - [Conventional Commits](https://www.conventionalcommits.org/), lowercase imperative subject.
 - Fill out [`.github/pull_request_template.md`](.github/pull_request_template.md); record validation (local run, CI, manual QA).
 - One concern per PR. Update the docs your change affects (README, `docs/`, or `infra/README.md`).
 - Never commit secrets, API keys, `.env` files, or Streamlit secrets. If you leak one, rotate it immediately — see [`docs/security/secrets.md`](docs/security/secrets.md).
+
+## Editor config
+
+`.vscode/` is committed selectively: `extensions.json` (recommended
+extensions) and `settings.json` (format-on-save, Ruff for Python,
+unittest over pytest) are tracked; everything else under `.vscode/` is
+gitignored. Same spirit for the env templates: `apps/api/.env.example`
+is the tracked template for the Node API's required variables (there is
+no root-level one).
 
 ## What not to send
 

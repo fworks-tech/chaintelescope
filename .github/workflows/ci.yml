@@ -95,6 +95,24 @@ jobs:
       - name: Run unit tests
         run: pnpm test
 
+      # Advisory only — CONTRIBUTING.md: coverage is a trend, not a gate.
+      # continue-on-error so a coverage-tooling failure (reporter/provider
+      # crash) cannot fail the job when the tests themselves passed.
+      - name: Coverage report
+        if: always()
+        continue-on-error: true
+        run: pnpm test:coverage
+
+      - name: Upload coverage report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: coverage
+          path: |
+            apps/api/coverage
+            apps/web/coverage
+          if-no-files-found: ignore
+
       - name: Run integration tests
         run: pnpm test:integration
 

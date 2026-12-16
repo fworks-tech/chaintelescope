@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Refactor spec
+    url: https://github.com/fworks-tech/chaintelescope/issues/new?template=refactor-spec.md
+    about: Interview-grade refactor specification (architecture change, not a bug)
