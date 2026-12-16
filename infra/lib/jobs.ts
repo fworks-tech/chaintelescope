@@ -2,6 +2,7 @@ import * as ecr from "aws-cdk-lib/aws-ecr";
 import * as events from "aws-cdk-lib/aws-events";
 import * as targets from "aws-cdk-lib/aws-events-targets";
 import * as iam from "aws-cdk-lib/aws-iam";
+import * as lambda from "aws-cdk-lib/aws-lambda";
 import * as logs from "aws-cdk-lib/aws-logs";
 import type { Stack } from "aws-cdk-lib";
 import type { Ec2DemoOutput } from "./ec2-demo.js";
@@ -11,6 +12,12 @@ export interface JobsOutput {
   readonly newsRule: events.Rule;
   /** Writer logs (SSM command output); observability counts tracebacks. */
   readonly logGroup: logs.LogGroup;
+  /**
+   * The AwsApi target Lambda EventBridge invokes to call SendCommand.
+   * EventBridge delivery succeeding does not prove the SDK call did, so
+   * observability alarms on this function's errors separately.
+   */
+  readonly newsTargetFunction: lambda.IFunction;
 }
 
 /**
@@ -26,7 +33,7 @@ export interface JobsOutput {
  * decommissioned (#244): the instance already has the DB route, secrets
  * access, and ECR pull (grant in ec2-demo.ts), so no extra network/SG
  * surface is needed. Command stdout/stderr lands in the log group below
- * via SSM's CloudWatchLoggingInfo.
+ * via SSM's CloudWatchOutputConfig.
  */
 export function buildNewsJob(
   stack: Stack,
@@ -45,18 +52,38 @@ export function buildNewsJob(
     retention: logs.RetentionDays.ONE_WEEK,
   });
   // The SSM agent streams command output to CloudWatch as the instance.
+  // grantWrite covers CreateLogStream/PutLogEvents; streaming init also
+  // tries CreateLogGroup and falls back to DescribeLogGroups, and both
+  // must be allowed or SSM silently disables output streaming.
+  // DescribeLogGroups does not support resource-level scoping.
   logGroup.grantWrite(ec2Demo.instance.role);
+  ec2Demo.instance.role.addToPolicy(
+    new iam.PolicyStatement({
+      actions: ["logs:CreateLogGroup"],
+      resources: [logGroup.logGroupArn],
+    }),
+  );
+  ec2Demo.instance.role.addToPolicy(
+    new iam.PolicyStatement({
+      actions: ["logs:DescribeLogGroups"],
+      resources: ["*"],
+    }),
+  );
 
   const registryHost =
     `${stack.account}.dkr.ecr.${stack.region}.amazonaws.com`;
   const image = `${repo.repositoryUri}:latest`;
   const commands = [
     "set -e",
+    "umask 077",
     "cd /opt/ct",
     `aws ecr get-login-password --region ${stack.region} | docker login --username AWS --password-stdin ${registryHost} >/dev/null`,
     `docker pull ${image}`,
-    // Image CMD is `python -m src.data.news.writer`; .env carries PG*.
-    `docker run --rm --env-file /opt/ct/.env ${image}`,
+    // Only the PG* parts reach the writer — /opt/ct/.env also holds the
+    // JWT secret and pepper, which the news job must never see.
+    "grep -E '^(PGHOST|PGPORT|PGUSER|PGPASSWORD|PGDATABASE)=' .env > news.env",
+    // Image CMD is `python -m src.data.news.writer`.
+    `docker run --rm --env-file /opt/ct/news.env ${image}`,
   ];
 
   const newsRule = new events.Rule(stack, "NewsJobSchedule", {
@@ -72,9 +99,9 @@ export function buildNewsJob(
         TimeoutSeconds: 900,
         InstanceIds: [ec2Demo.instance.instanceId],
         Parameters: { commands },
-        CloudWatchLoggingInfo: {
-          Events: ["Success", "Failed"],
-          LogGroupName: logGroup.logGroupName,
+        CloudWatchOutputConfig: {
+          CloudWatchOutputEnabled: true,
+          CloudWatchLogGroupName: logGroup.logGroupName,
         },
       },
       policyStatement: new iam.PolicyStatement({
@@ -88,5 +115,16 @@ export function buildNewsJob(
     }),
   );
 
-  return { newsRule, logGroup };
+  // AwsApi binds a stack-level singleton Lambda (found by its fixed
+  // uuid, not under the rule node); surface it for the target-errors
+  // alarm. It is the only Lambda this stack creates, and synth fails
+  // loud if that ever stops holding.
+  const newsTargetFunction = stack.node
+    .findAll()
+    .find((c): c is lambda.Function => c instanceof lambda.Function);
+  if (newsTargetFunction === undefined) {
+    throw new Error("AwsApi target Lambda not found in the stack");
+  }
+
+  return { newsRule, logGroup, newsTargetFunction };
 }

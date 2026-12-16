@@ -19,8 +19,8 @@ manual. (Production ran on ECS Fargate + ALB until the Dec 2026 cutover in
 - `lib/jobs.ts` — scheduled Python news ingest: EventBridge hourly rule →
   SSM SendCommand on the instance (`AWS-RunShellScript` pulls and runs
   `chaintelescope/news-job:latest` with `/opt/ct/.env`), own log group
-- `lib/observability.ts` — 5 alarms (RDS CPU/connections/free storage,
-  news-job failed invocation + writer crash) → one SNS topic
+- `lib/observability.ts` — 6 alarms (RDS CPU/connections/free storage,
+  news-job target errors/failed invocation + writer crash) → one SNS topic
 - `test/stack.test.ts` — synth assertions (no credentials needed)
 
 ## Gates
@@ -86,13 +86,18 @@ pnpm --filter @chaintelescope/infra exec cdk synth --strict
 5. Subscribe to alarms: `aws sns subscribe --topic-arn <Alarms ARN>
    --protocol email --notification-endpoint you@example.com`
 6. Migrations run on the instance — RDS sits in isolated subnets, and the
-   instance is the only shell with a route to it. Via SSM SendCommand:
+   instance is the only shell with a route to it. `/opt/ct/.env` does not
+   exist on a fresh instance (user-data writes only `env.sh`); it is
+   materialised by the first EC2 deploy dispatch, which also runs
+   migrations before `compose up` — so for a schema change, the dispatch
+   in the deploy section above *is* the migration step (publish-only
+   first, then the full dispatch with the same SHA). For a manual rerun
+   afterwards, via SSM SendCommand on the instance:
    `docker run --rm --env-file /opt/ct/.env <api-image> dist/db/migrate-cli.js`
    (the distroless entrypoint is the node binary, so the script path is
    the argument). The env file carries the PG\* parts materialised by the
    deploy script (`env-db.ts` composes `DATABASE_URL`; `resolvePgSsl`
-   turns TLS on for non-loopback hosts — RDS enforces it). The EC2 deploy
-   workflow already runs migrations this way before `compose up`.
+   turns TLS on for non-loopback hosts — RDS enforces it).
 
 ## GitHub Actions deploy (API)
 

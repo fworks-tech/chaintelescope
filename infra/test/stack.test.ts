@@ -33,8 +33,8 @@ describe("chaintelescope stack", () => {
     template.resourceCountIs("AWS::RDS::DBInstance", 1);
     template.resourceCountIs("AWS::SNS::Topic", 1);
     template.resourceCountIs("AWS::EC2::Instance", 1);
-    // RDS cpu/connections/storage + news-job failed/traceback.
-    template.resourceCountIs("AWS::CloudWatch::Alarm", 5);
+    // RDS cpu/connections/storage + news target-errors/failed/traceback.
+    template.resourceCountIs("AWS::CloudWatch::Alarm", 6);
   });
 
   test("runs the news ingest hourly via SSM SendCommand on the instance", () => {
@@ -44,7 +44,9 @@ describe("chaintelescope stack", () => {
 
     // Pin the writer run itself: the rule target must be an SSM
     // SendCommand (AWS-RunShellScript) pulling the news-job image and
-    // running it with the instance .env that carries the PG* parts.
+    // running it with a PG*-only env file (never the full instance .env,
+    // which also holds the JWT secret and pepper), streaming output to
+    // CloudWatch via CloudWatchOutputConfig.
     const rules = template.findResources("AWS::Events::Rule");
     const ruleTargets = Object.values(rules)
       .filter(
@@ -55,9 +57,12 @@ describe("chaintelescope stack", () => {
     expect(targetJson).toContain("SendCommand");
     expect(targetJson).toContain("AWS-RunShellScript");
     expect(targetJson).toContain("chaintelescope/news-job");
+    expect(targetJson).toContain("PGHOST|PGPORT|PGUSER|PGPASSWORD|PGDATABASE");
     expect(targetJson).toContain(
-      "docker run --rm --env-file /opt/ct/.env",
+      "docker run --rm --env-file /opt/ct/news.env",
     );
+    expect(targetJson).toContain("CloudWatchOutputConfig");
+    expect(targetJson).not.toContain("CloudWatchLoggingInfo");
   });
 
   test("uses cheap dev-baseline data settings", () => {

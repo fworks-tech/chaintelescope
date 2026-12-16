@@ -44,6 +44,19 @@ export function buildObservability(
       comparisonOperator:
         cloudwatch.ComparisonOperator.LESS_THAN_THRESHOLD,
     }),
+    new cloudwatch.Alarm(stack, "NewsJobTargetErrors", {
+      // EventBridge invokes the AwsApi target Lambda asynchronously, so a
+      // delivered event does not prove SendCommand succeeded (e.g. an
+      // IAM AccessDenied inside the Lambda). No command would run, so
+      // neither FailedInvocations below nor the traceback filter could
+      // ever see that failure — alarm on the Lambda itself.
+      metric: jobs.newsTargetFunction.metricErrors({
+        period: Duration.hours(1),
+        statistic: "Sum",
+      }),
+      threshold: 1,
+      evaluationPeriods: 1,
+    }),
     new cloudwatch.Alarm(stack, "NewsJobFailed", {
       // No L2 metric helper on events.Rule here: FailedInvocations lives in
       // the AWS/Events namespace, dimensioned by rule name.
