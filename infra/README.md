@@ -174,6 +174,11 @@ re-dispatch the app deploy onto the fresh instance.
 
 ## Cost (~$40/mo us-east-1, dev baseline)
 
+The EC2 candidate was deployed additively on 2026-12-15 and runs in parallel
+(+~US$8/mo for the t4g.micro + EIP) until the #244 cutover/decommission;
+after ECS/ALB removal the target is ~US$23/mo (EC2/EIP ~$8 + RDS ~$13 +
+gp3 storage ~$2 + secret ~$0.40, per the breakdown below).
+
 Fargate 0.5/1 GB (~$18) + ALB (~$17 + LCU) + db.t4g.micro single-AZ (~$13) +
 20 GB gp3 (~$2) + secret (~$0.40). No NAT gateway (~$32 saved). Single-AZ RDS
 has no failover — that is the accepted dev trade-off.

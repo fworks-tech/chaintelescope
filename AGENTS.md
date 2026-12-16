@@ -29,7 +29,7 @@ Python (run from `apps/python/`):
 1. `ruff check app.py src pages tests`
 2. `ruff format --check app.py src pages tests`
 3. `python -m py_compile app.py` + `python -c "import importlib; importlib.import_module('app')"`
-4. `python -m unittest discover -s tests -p 'test_*.py' -v` (94 tests, ~60 s)
+4. `python -m unittest discover -s tests -p 'test_*.py' -v` (126 tests, ~60 s)
 
 Node:
 
@@ -56,7 +56,7 @@ Node:
   - `src/db/` — `schema.ts` (hand-written `DB` mirroring the migrations), `tx.ts` (`withTx`), `repos/{scans,artifacts,news,snapshots,assets,auth}.ts`, `chunks.ts`, `pool.ts` (Kysely decorated as `server.db`), `migrate.ts`, `analytics.ts` (carrega os `.sql`)
   - `sql/` — as três consultas analíticas (histórico, cobertura, blocklist), lidas em runtime por `db/analytics.ts`
   - `src/routes/` — `health.ts`, `scans.ts` (streamed upload, keyset list, cancel/delete), `news.ts` (`GET /api/news`), `newsletter.ts`, and `market.ts` (`GET /api/price-trend`, `GET /api/snapshot` returns 503 until non-market deps land); `alerts` is not registered until its data source lands
-- `apps/web` — Vite + React 19 shell: `createBrowserRouter` (`Layout` + `Dashboard` + `News` + `NotFound`; alerts/risk/newsletter are placeholders), typed `api/client.ts` (shared types plus runtime `TIME_WINDOW_DAYS`; `VITE_API_BASE_URL`, default `/api`), Redux Toolkit store with normalized News state and typed hooks, dev proxy `/api` → `localhost:3000`, Vercel SPA rewrite
+- `apps/web` — Vite + React 19 app: `createBrowserRouter` (`Layout` + `Dashboard` + `News` + `Login` + paper-trading surfaces + `NotFound`; alerts/risk/newsletter are placeholders), typed `api/client.ts` (shared types plus runtime `TIME_WINDOW_DAYS`; `VITE_API_BASE_URL`, default `/api`), Redux Toolkit stores for News, Auth and Paper with typed hooks, dev proxy `/api` → `localhost:3000`, Vercel SPA rewrite
 - `packages/openapi/` is generated, never hand-edited: `pnpm api:openapi` builds shared/api and reads `server.table()` + Joi `describe()`. CI's build job regenerates it and fails on `git diff`. `apps/api/test/matrix.integration.test.ts` pins every route's statuses and cross-checks its route list against `server.table()`; add a row with every new route.
 - `packages/shared` — contracts: `canonicalize`, `digestsEqual`, `HEALTH_PATH`, the Joi request schemas in `validation.ts`, and the opaque `(created_at, id)` cursor in `cursor.ts`
 - `apps/api/bench/` — `main-thread-vs-pool.mjs` (worker-vs-main JSON parse); not wired into CI
@@ -114,7 +114,7 @@ Python:
 - `kysely` is pinned to `^0.28` because 0.29+ declares `engines.node >= 22`; the repo, `.nvmrc` and CI target Node 20. Moving to Node 22 (then kysely 0.29) is a separate chore.
 - `ScansRepo.list` paginates on the tuple `(created_at, id)` — a timestamp-only cursor silently drops rows that share an instant.
 - `hapi-pino` is registered in `buildServer` (`silent` in tests); it redacts `authorization`, `cookie` and `set-cookie`. `request.log` reaches the destination from there.
-- `apps/web` is a shell (router + dashboard + Redux Toolkit News flow); the remaining React surfaces are greenfield, not a partial port.
+- `apps/web` (router + dashboard + News + auth/paper flows) is the production web app; alerts/risk/newsletter screens are still placeholders and the Streamlit UI remains the parity reference for those surfaces.
 - Paper trading UI (#227): `/login` (in-memory access token, refresh-cookie bootstrap with dedupe) gates `/paper` (strategy hub), `/paper/strategies/:id/builder` (visual indicators + recursive AND/OR rules validated with the shared `validatePaperStrategyDefinition`, save-version, backtest/live start), `/paper/backtests/:id` and `/paper/live/:id` (metrics, equity chart, assumptions, universe/survivorship disclosure, paginated ledger; live auto-refreshes every 30s while active). Node calls need `VITE_NODE_API_BASE_URL` (dev proxies `/paper` too); there is still no universe endpoint — the builder offers registry Top-10 candidates and the server's captured snapshot rejects ineligible assets at run submit (422 details surface in the UI). Redux: `store/auth` + `store/paper` (401 → refresh → one retry).
 - The bench deliberately measures caller-observed lag; its printed conclusion does not match its own numbers (pool p99 is worse than main thread). Fix the methodology before quoting it.
 - `.pre-commit-config.yaml` and `.devcontainer/` no longer exist; `scripts/pr-skill.py` remains the PR helper.
