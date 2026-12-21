@@ -46,7 +46,7 @@
     "clean:hard": "git clean -xdf -e .env*"
   },
   "devDependencies": {
-    "prettier": "^3.5.0",
-    "typescript": "^6.0.2"
+    "prettier": "^3.10.3",
+    "typescript": "^7.1.2"
   }
 }
