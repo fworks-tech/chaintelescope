@@ -21,6 +21,6 @@
     "joi": "^18.3.1"
   },
   "devDependencies": {
-    "@types/node": "^26.6.5"
+    "@types/node": "^26.6.12"
   }
 }
