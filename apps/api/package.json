@@ -23,12 +23,12 @@
   "dependencies": {
     "@chaintelescope/shared": "workspace:*",
     "@hapi/boom": "^10.0.1",
-    "@hapi/hapi": "^21.4.11",
-    "@hapi/jwt": "^3.2.4",
-    "argon2": "^0.45.2",
+    "@hapi/hapi": "^21.4.14",
+    "@hapi/jwt": "^3.2.5",
+    "argon2": "^0.45.3",
     "hapi-pino": "^13.0.0",
-    "joi": "^18.3.1",
-    "kysely": "^0.28.19",
+    "joi": "^18.3.2",
+    "kysely": "^0.29.10",
     "pg": "^8.23.1"
   },
   "devDependencies": {
