@@ -11,6 +11,6 @@ tenacity>=9.2.1
 ccxt>=4.5.97
 defusedxml==0.7.1
 fastapi>=0.168.0
-httpx>=0.27.0
+httpx>=0.29.0
 psycopg[binary]==3.3.10
 uvicorn[standard]>=0.29.0
