@@ -4,7 +4,7 @@
 # install`, which used to surface as `ModuleNotFoundError: fastapi`).
 # The API hot path runs without pandas/ccxt via pure-python fallbacks.
 defusedxml==0.7.1
-fastapi>=0.111.0
+fastapi>=0.168.3
 pydantic>=2.8.0
 httpx>=0.27.0
 python-dotenv>=1.0.1
