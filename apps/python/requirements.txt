@@ -6,7 +6,7 @@ pydantic>=2.14.4
 python-dotenv>=1.2.4
 ipywidgets==8.1.9
 pillow>=13.0.0
-loguru>=0.7.2
+loguru>=0.8.0
 tenacity>=9.2.1
 ccxt>=4.5.97
 defusedxml==0.7.1
